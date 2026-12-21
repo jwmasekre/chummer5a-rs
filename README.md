@@ -8,6 +8,18 @@
 [![License](https://img.shields.io/github/license/chummer5a/chummer5a)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![Donations](https://img.shields.io/badge/buy%20me%20a%20coffee-donate-yellow.svg)](https://ko-fi.com/Z8Z7IP4E)
 
+## Chummer RS (Rust rewrite, early)
+
+This fork is being rewritten in Rust. It opens existing `.chum5` characters, shows the full sheet, rolls dice, tracks damage, Edge, karma and nuyen, and saves back to the same file. It cannot create characters or buy items yet: see [what works and what does not](docs/rust-parity.md).
+
+With [Rust](https://rustup.rs) installed, from the top of this repository:
+
+```
+cargo run --release -p chummer_app
+```
+
+The first save of each session keeps the previous file as `<name>.chum5.bak`.
+
 ## Basic Overview
 
 Chummer is a character creation and management application for the tabletop RPG [Shadowrun, Fifth Edition](https://www.shadowruntabletop.com/products-page/getting-started/shadowrun-fifth-edition) running on Windows. Not only can you create your character quickly and easily, but you can also use Chummer during your character's shadowrunning career, to accurately track your Karma, Nuyen, ammo, and everything else all in one place. Chummer also includes support for a number of optional rules and house rules and even includes support for critters and is useful for players and Game Masters alike! It also supports a number of languages: supports multiple languages: English (US), French, German, Japanese, Portuguese (Brazil) and Chinese (Simplified) files are pre-installed, while additional languages can be added and shared through use of our in-house translator tool.

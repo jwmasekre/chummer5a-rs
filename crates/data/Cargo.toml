@@ -1,0 +1,9 @@
+[package]
+name = "chummer_data"
+description = "Finds and loads Chummer's game data files, custom data and saved characters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chummer_core = { path = "../core" }

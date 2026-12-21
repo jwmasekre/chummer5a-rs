@@ -1,0 +1,27 @@
+[package]
+name = "chummer_app"
+description = "egui front end for Chummer RS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chummer-rs"
+path = "src/main.rs"
+
+[dependencies]
+chummer_core = { path = "../core" }
+chummer_data = { path = "../data" }
+base64 = "0.22"
+dirs = "5"
+eframe = { version = "0.31", features = ["glow"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+# native open dialogs (the desktop portal on Linux)
+rfd = "0.15"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+egui_kittest = "0.31"

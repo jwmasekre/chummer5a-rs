@@ -1,0 +1,10 @@
+[package]
+name = "chummer_core"
+description = "Shadowrun 5e rules engine: characters, improvements, derived values (no UI, no file access)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quick-xml = "0.37"
+rust_decimal = { version = "1", default-features = false, features = ["std", "maths"] }

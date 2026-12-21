@@ -212,3 +212,6 @@ FakesAssemblies/
 
 # Mac Specific Generated Files
 .DS_Store
+
+# Rust build output
+/target/
