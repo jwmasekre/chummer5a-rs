@@ -244,7 +244,7 @@ fn ware_costs_essence() {
     click(&mut h, "Buy ware");
     write(&mut h, "Find", "datajack");
     click(&mut h, "Datajack");
-    assert!(h.query_by_label("Essence 6.00 → 5.90").is_some());
+    assert!(h.query_by_label("Essence 6.00 to 5.90").is_some());
     click(&mut h, "Buy");
     assert_eq!((before - essence(&mut h)).normalize().to_string(), "0.1");
     click(&mut h, "Done");

@@ -93,7 +93,7 @@ fn changes(a: &Sheet, b: &Sheet) -> Vec<String> {
     let mut out = Vec::new();
     let mut say = |name: &str, a: String, b: String| {
         if a != b {
-            out.push(format!("{name} {a} → {b}"));
+            out.push(format!("{name} {a} to {b}"));
         }
     };
     say("Essence", format!("{:.2}", a.essence), format!("{:.2}", b.essence));
