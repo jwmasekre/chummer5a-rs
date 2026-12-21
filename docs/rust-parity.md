@@ -32,8 +32,21 @@ Three of those characters need a house rule set by hand in the test, because
 their files do not name it: Bastion and Blindfire only match with five limbs,
 Fuzzy-chargen only with unrounded Essence. That is inferred from the numbers.
 
+`crates/data/tests/items.rs` makes the items in those files again and compares:
+
+- 390 of 400 item bonuses give the same improvements. The other 10 are listed
+  in the test with the reason, for example a power chosen for a focus.
+- The fields of 1931 items. 250 more are no longer in the game data. What
+  still differs is limited to a list of fields in the test: player edits, new
+  guids and later data changes.
+- 38 logged purchase prices.
+
+`crates/data/tests/shopping.rs` buys over 1500 catalogue items one at a time,
+saves, and undoes each: nothing is left behind.
+
 Chummer does not store skill pools, limits, armor, condition monitors,
-initiative or movement. Those are ported from the C# code and have no recorded
+initiative or movement. The same goes for capacity and availability. Those are
+ported from the C# code and have no recorded
 values to compare with yet. **Check them against Chummer before relying on
 them.**
 
@@ -47,11 +60,14 @@ them.**
 | Damage and Edge tracking, karma and nuyen log | Done |
 | Dice: limits, glitches, Push the Limit, Second Chance | Done |
 | Game data browser | Done, shows the raw fields |
-| Gear, ware, vehicles, magic, contacts, dossier | View only |
+| Buying, fitting, equipping, selling: gear, weapons, accessories, armor, armor mods, cyberware, bioware | Done for characters in career mode |
+| Requirements of items and spells (`required`, `forbidden`) | **Not checked.** The window shows them, the player decides |
+| Karma: attributes, skills, skill groups, specializations, knowledge skills, spells, complex forms | Done for characters in career mode |
+| Karma: qualities, initiation and submersion, adept powers, martial arts, bonding foci | To do |
+| Undo in the ledger | Done for everything above that can be bought, and for manual entries |
+| Vehicles, lifestyles, contacts, dossier | View only |
 | Weapons | Base values only: no accessories, ammunition, smartlink or bonuses |
-| Improvements from new items (about 320 kinds) | To do, needed for everything below |
-| Buying, adding and removing items | To do |
-| Career advancement | To do |
+| Improvements from new items | Done, except the kinds below |
 | Character creation (Priority, Sum to Ten, Karma, Life Modules) | To do |
 | Custom data (`override_`, `custom_`, `amend_`) | To do |
 | Settings editor, player-made settings | To do, the standard rules are used and the sheet says so |
@@ -59,15 +75,20 @@ them.**
 | Translations | To do |
 | Critter and spirit creation, GM dashboard, initiative tracker | To do |
 
+The program says so when an item has an effect it does not apply. Those are:
+bonding foci, `addvehicle`, `addparentweaponaccessory`, `choosegear`,
+`selectmodsfromcategory`, `selectpowers`, `skillsoft`, `addqualities` and
+`addware`.
+
 Smaller things that are not ported: A.I. home node values, reflex recorder
 optimization, drug attribute modifiers, shapeshifter alternate attributes,
 cyberleg movement and carried weight encumbrance.
 
 ## Suggested order
 
-1. Improvements, then buying and advancing: characters can be played and grown.
-2. Custom data and settings.
-3. Weapon, vehicle and matrix numbers.
-4. Character creation.
+1. Weapon numbers with accessories and ammunition; item requirements.
+2. Qualities, initiation, foci, adept powers and vehicles.
+3. Character creation.
+4. Custom data and settings.
 5. Printing and export.
 6. Hosting and campaign management.

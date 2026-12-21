@@ -1,6 +1,25 @@
 //! The options of a game (Chummer's "character settings").
 
+use std::collections::BTreeMap;
+
 use crate::dom::Element;
+
+/// The karma costs used so far, in the standard rules.
+const KARMA: [(&str, i32); 13] = [
+    ("karmaattribute", 5),
+    ("karmaspecialization", 7),
+    ("karmaknospecialization", 7),
+    ("karmanewknowledgeskill", 1),
+    ("karmanewactiveskill", 2),
+    ("karmanewskillgroup", 5),
+    ("karmaimproveknowledgeskill", 1),
+    ("karmaimproveactiveskill", 2),
+    ("karmaimproveskillgroup", 5),
+    ("karmaspell", 5),
+    ("karmanewcomplexform", 4),
+    ("karmainitiation", 3),
+    ("karmainitiationflat", 10),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -30,7 +49,17 @@ pub struct Settings {
     pub min_astral_dice: i32,
     pub max_astral_dice: i32,
     pub sustaining_penalty: i32,
-    pub karma_attribute: i32,
+    /// The `<karmacost>` block: `karmaattribute` and so on.
+    pub karma: BTreeMap<String, i32>,
+    pub alternate_attribute_karma: bool,
+    pub compensate_group_karma: bool,
+    pub specializations_break_groups: bool,
+    pub essence_loss_reduces_maximum_only: bool,
+    pub essence_loss_is_a_penalty: bool,
+    pub mystic_adept_second_magic: bool,
+    /// What restricted and forbidden things cost more, if they do.
+    pub restricted_cost: i32,
+    pub forbidden_cost: i32,
 }
 
 impl Default for Settings {
@@ -62,12 +91,33 @@ impl Default for Settings {
             min_astral_dice: 3,
             max_astral_dice: 5,
             sustaining_penalty: 2,
-            karma_attribute: 5,
+            karma: KARMA.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+            alternate_attribute_karma: false,
+            compensate_group_karma: false,
+            specializations_break_groups: true,
+            essence_loss_reduces_maximum_only: false,
+            essence_loss_is_a_penalty: false,
+            mystic_adept_second_magic: false,
+            restricted_cost: 1,
+            forbidden_cost: 1,
         }
     }
 }
 
+fn multiplier(e: &Element, on: &str, by: &str) -> i32 {
+    if e.flag(on) {
+        e.int(by).max(1)
+    } else {
+        1
+    }
+}
+
 impl Settings {
+    /// A karma cost by its name in the settings file.
+    pub fn karma(&self, name: &str) -> i32 {
+        self.karma.get(name).copied().unwrap_or(0)
+    }
+
     /// Reads a `<setting>` element. What it leaves out keeps the standard value.
     pub fn from_element(e: &Element) -> Settings {
         let d = Settings::default();
@@ -100,7 +150,10 @@ impl Settings {
             essence_decimals: decimals.unwrap_or(d.essence_decimals),
             points_on_broken_groups: flag("usepointsonbrokengroups", d.points_on_broken_groups),
             // Despite its name, Chummer writes the *strict* flag to this element.
-            strict_skill_groups_in_create: flag("breakskillgroupsincreatemode", d.strict_skill_groups_in_create),
+            strict_skill_groups_in_create: flag(
+                "breakskillgroupsincreatemode",
+                d.strict_skill_groups_in_create,
+            ),
             unclamp_attribute_minimum: flag("unclampattributeminimum", d.unclamp_attribute_minimum),
             calculated_public_awareness: flag("usecalculatedpublicawareness", d.calculated_public_awareness),
             max_skill: int("maxskillrating", d.max_skill),
@@ -112,7 +165,29 @@ impl Settings {
             min_astral_dice: int("minastralinitiativedice", d.min_astral_dice),
             max_astral_dice: int("maxastralinitiativedice", d.max_astral_dice),
             sustaining_penalty: int("dicepenaltysustaining", d.sustaining_penalty),
-            karma_attribute: e.child("karmacost").map(|k| k.int("karmaattribute")).unwrap_or(d.karma_attribute),
+            karma: {
+                let mut all = d.karma;
+                for c in e.child("karmacost").into_iter().flat_map(Element::children) {
+                    if let Ok(v) = c.own_text().trim().parse() {
+                        all.insert(c.name.clone(), v);
+                    }
+                }
+                all
+            },
+            alternate_attribute_karma: flag("alternatemetatypeattributekarma", d.alternate_attribute_karma),
+            compensate_group_karma: flag("compensateskillgroupkarmadifference", d.compensate_group_karma),
+            specializations_break_groups: flag(
+                "specializationsbreakskillgroups",
+                d.specializations_break_groups,
+            ),
+            essence_loss_reduces_maximum_only: flag(
+                "esslossreducesmaximumonly",
+                d.essence_loss_reduces_maximum_only,
+            ),
+            essence_loss_is_a_penalty: flag("specialkarmacostbasedonshownvalue", d.essence_loss_is_a_penalty),
+            mystic_adept_second_magic: flag("mysadeptsecondmagattribute", d.mystic_adept_second_magic),
+            restricted_cost: multiplier(e, "multiplyrestrictedcost", "restrictedcostmultiplier"),
+            forbidden_cost: multiplier(e, "multiplyforbiddencost", "forbiddencostmultiplier"),
         }
     }
 }

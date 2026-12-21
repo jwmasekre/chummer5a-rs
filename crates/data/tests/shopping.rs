@@ -1,0 +1,333 @@
+//! Buys, sells, wears and undoes things with the real game data.
+
+use std::path::Path;
+
+use chummer_core::advance::Advance;
+use chummer_core::catalog::Catalog;
+use chummer_core::character::{Character, Currency};
+use chummer_core::dom::Element;
+use chummer_core::engine::{compute, Sheet};
+use chummer_core::items::{find, Kind, Make};
+use chummer_core::settings::Settings;
+use chummer_core::shop::{Order, Receipt, Rules};
+use chummer_data::*;
+use rust_decimal::Decimal;
+
+const DAY: &str = "2080-05-01T20:00:00";
+
+struct Table {
+    catalog: Catalog,
+    settings: Settings,
+    ch: Character,
+}
+
+impl Table {
+    /// A created character of Chummer's with plenty to spend.
+    fn new(file: &str) -> Table {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let catalog = load_catalog(&root.join("Chummer/data")).unwrap();
+        let mut ch = load_character(&root.join("Chummer.Tests/TestFiles").join(file)).unwrap();
+        ch.record_manual(Currency::Nuyen, 5_000_000.into(), "test", DAY).unwrap();
+        ch.record_manual(Currency::Karma, 500.into(), "test", DAY).unwrap();
+        Table { settings: Settings::default(), catalog, ch }
+    }
+
+    fn rules(&self) -> Rules<'_> {
+        Rules { settings: &self.settings, catalog: &self.catalog }
+    }
+
+    fn sheet(&self) -> Sheet {
+        compute(&self.ch, &self.settings, &self.catalog)
+    }
+
+    fn try_buy(&mut self, kind: Kind, name: &str, into: &str, make: Make) -> Result<Receipt, String> {
+        let (doc, list) = kind.list();
+        let data = self.catalog.by_name(doc, list, name).unwrap_or_else(|| panic!("no {name}"));
+        let zero = Decimal::ZERO;
+        let order = Order { kind, data, make, into, markup: zero, discount: false, free: false, stack: true };
+        let mut ch = self.ch.clone();
+        let r = self.rules().buy(&mut ch, &order, DAY);
+        self.ch = ch;
+        r
+    }
+
+    fn buy(&mut self, kind: Kind, name: &str, into: &str, make: Make) -> Receipt {
+        self.try_buy(kind, name, into, make).unwrap()
+    }
+
+    fn undo_last(&mut self) {
+        let last = self.ch.items("expenses", "expense").last().unwrap().text("guid").to_string();
+        let mut ch = self.ch.clone();
+        self.rules().undo(&mut ch, &last).unwrap();
+        self.ch = ch;
+    }
+
+    fn item(&self, guid: &str) -> &Element {
+        let path = find(&self.ch, guid).unwrap();
+        chummer_core::items::chain(&self.ch, &path).last().unwrap()
+    }
+
+    fn change(&mut self, f: impl FnOnce(&Rules, &mut Character)) {
+        let mut ch = self.ch.clone();
+        f(&self.rules(), &mut ch);
+        self.ch = ch;
+    }
+}
+
+fn rated(rating: i32) -> Make<'static> {
+    Make { rating, ..Make::default() }
+}
+
+/// Everything in the shop can be bought by someone rich, survives a save,
+/// and leaves nothing behind when it is taken back.
+#[test]
+fn everything_can_be_bought_and_taken_back() {
+    let table = Table::new("Wesson.chum5");
+    let mut start = table.ch.clone();
+    start.root.set("nuyen", 900_000_000);
+    table.rules().refresh(&mut start);
+    let sheet = compute(&start, &table.settings, &table.catalog);
+    let all: Vec<(Kind, &Element)> = [Kind::Gear, Kind::Armor, Kind::Weapon, Kind::Cyberware, Kind::Bioware]
+        .into_iter()
+        .flat_map(|k| table.catalog.list(k.list().0, k.list().1).map(move |d| (k, d)))
+        .filter(|(_, d)| d.child("hide").is_none() && d.child("requireparent").is_none())
+        .filter(|(_, d)| !d.text("name").starts_with("Essence"))
+        .collect();
+    let part = |some: &[(Kind, &Element)]| -> Vec<Option<String>> {
+        some.iter().filter_map(|(k, d)| there_and_back(&table, &start, &sheet, *k, d)).collect()
+    };
+    let part = &part;
+    let results: Vec<Option<String>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = all.chunks(all.len() / 4 + 1).map(|c| scope.spawn(move || part(c))).collect();
+        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    let bought = results.len();
+    let failed: Vec<String> = results.into_iter().flatten().collect();
+    assert!(failed.is_empty(), "{} of {bought}:\n{}", failed.len(), failed.join("\n"));
+    assert!(bought > 1500, "{bought}");
+}
+
+/// `None` if it cannot be bought, otherwise what went wrong, if anything.
+fn there_and_back(
+    t: &Table,
+    start: &Character,
+    sheet: &Sheet,
+    kind: Kind,
+    data: &Element,
+) -> Option<Option<String>> {
+    let name = data.text("name");
+    let mut ch = start.clone();
+    let make = Make { rating: 1, side: "Left", ..Make::default() };
+    let zero = Decimal::ZERO;
+    let order =
+        Order { kind, data, make, into: "", markup: zero, discount: false, free: false, stack: false };
+    let receipt = match t.rules().buy(&mut ch, &order, DAY) {
+        Err(e) if e.contains("essence") => return None,
+        Err(e) => return Some(Some(format!("{name}: {e}"))),
+        Ok(r) => r,
+    };
+    if Character::parse(&ch.to_xml()).unwrap() != ch {
+        return Some(Some(format!("{name}: does not survive a save")));
+    }
+    if receipt.cost.is_zero() {
+        return Some(None);
+    }
+    let last = ch.items("expenses", "expense").last().unwrap().text("guid").to_string();
+    if let Err(e) = t.rules().undo(&mut ch, &last) {
+        return Some(Some(format!("{name}: undo: {e}")));
+    }
+    let lists = ["gears", "armors", "weapons", "cyberwares", "vehicles", "limitmodifiers"];
+    let n = |c: &Character, l: &str| c.root.child(l).map_or(0, |l| l.children().count());
+    let left: Vec<&str> = lists.into_iter().filter(|l| n(&ch, l) != n(start, l)).collect();
+    let improvements = |c: &Character| {
+        let l = c.items("improvements", "improvement");
+        l.filter(|i| i.text("improvementsource") != "EssenceLoss").count()
+    };
+    let money = ch.balance(Currency::Nuyen) == start.balance(Currency::Nuyen);
+    if !left.is_empty() || improvements(&ch) != improvements(start) || !money {
+        return Some(Some(format!("{name}: leaves something behind: {left:?}")));
+    }
+    let magic = |s: &Sheet| s.attribute("MAG").map(|a| a.total);
+    let after = compute(&ch, &t.settings, &t.catalog);
+    let changed = !kind.is_ware() && magic(&after) != magic(sheet);
+    Some(changed.then(|| format!("{name}: changed Magic")))
+}
+
+#[test]
+fn armor_with_mods_is_worn_and_sold() {
+    let mut t = Table::new("Wesson.chum5");
+    let money = t.ch.balance(Currency::Nuyen);
+    let armor = t.buy(Kind::Armor, "Armor Jacket", "", Make::default());
+    assert_eq!(armor.cost, 1000.into());
+    let fire = t.buy(Kind::ArmorMod, "Fire Resistance", &armor.guid, rated(3));
+    assert_eq!(fire.cost, 750.into());
+    assert!(fire.warnings.is_empty(), "{:?}", fire.warnings);
+    let more = t.buy(Kind::ArmorMod, "Chemical Protection", &armor.guid, rated(6));
+    assert!(more.warnings.is_empty());
+    let much = t.buy(Kind::ArmorMod, "Insulation", &armor.guid, rated(6));
+    assert_eq!(much.warnings.len(), 1, "12 is what a jacket holds");
+    t.undo_last();
+
+    let count = |t: &Table| {
+        let on = |i: &&Element| i.text("sourcename") == fire.guid && i.int("enabled") == 1;
+        t.ch.items("improvements", "improvement").filter(on).count()
+    };
+    assert_eq!(count(&t), 1);
+    t.change(|r, ch| r.set_equipped(ch, &armor.guid, false));
+    assert_eq!(count(&t), 0);
+    t.change(|r, ch| r.set_equipped(ch, &armor.guid, true));
+    assert_eq!(count(&t), 1);
+
+    let spent = money - t.ch.balance(Currency::Nuyen);
+    let mut got = Decimal::ZERO;
+    t.change(|r, ch| got = r.sell(ch, &armor.guid, 50.into(), DAY).unwrap());
+    assert_eq!(got * Decimal::TWO, spent);
+    assert_eq!(count(&t), 0);
+    assert!(find(&t.ch, &armor.guid).is_none());
+}
+
+#[test]
+fn accessories_take_mounts_and_cost_by_the_weapon() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", Make::default());
+    assert_eq!(gun.cost, 725.into());
+    let barrel = Make { mount: "Barrel", ..Make::default() };
+    let silencer = t.buy(Kind::Accessory, "Silencer/Suppressor", &gun.guid, barrel);
+    assert_eq!(silencer.cost, 500.into());
+    let gun = t.item(&gun.guid);
+    let (slots, used) = chummer_core::items::mounts(gun);
+    assert!(slots.contains(&"Top"), "{slots:?}");
+    assert_eq!(used, ["Barrel"]);
+    // The built-in smartgun cannot be sold.
+    let built_in = gun.child("accessories").unwrap().children().next().unwrap().text("guid").to_string();
+    t.change(|r, ch| assert!(r.remove(ch, &built_in).is_err()));
+}
+
+#[test]
+fn ware_costs_essence_and_money_by_its_grade() {
+    let mut t = Table::new("Glessner.chum5");
+    let before = t.sheet();
+    let alpha = Make { rating: 1, grade: "Alphaware", ..Make::default() };
+    let r = t.buy(Kind::Cyberware, "Wired Reflexes", "", alpha);
+    assert_eq!(r.cost, 46_800.into(), "39,000 at 120%");
+    let after = t.sheet();
+    assert_eq!(before.essence - after.essence, Decimal::new(16, 1));
+    assert_eq!(after.total("REA"), before.total("REA") + 1);
+    assert_eq!(after.initiative.dice, before.initiative.dice + 1);
+    // Two points of Magic are gone, and stay gone when the ware does.
+    let magic = |s: &Sheet| s.attribute("MAG").map(|a| (a.total, a.max)).unwrap();
+    assert_eq!(magic(&after), (magic(&before).0 - 2, magic(&before).1 - 2));
+    t.change(|r2, ch| r2.remove(ch, &r.guid).unwrap());
+    let removed = t.sheet();
+    assert_eq!(removed.essence, after.essence, "removing ware leaves a hole");
+    assert_eq!(removed.total("REA"), before.total("REA"));
+    assert_eq!(magic(&removed), magic(&after));
+    // New ware fills the hole first.
+    let r = t.buy(Kind::Cyberware, "Datajack", "", Make::default());
+    assert_eq!(t.sheet().essence, after.essence);
+    assert!(r.missing.is_empty());
+}
+
+#[test]
+fn a_pair_gives_its_bonus_once() {
+    let mut t = Table::new("Wesson.chum5");
+    let pairs = |t: &Table| {
+        let l = t.ch.items("improvements", "improvement");
+        l.filter(|i| i.text("sourcename").ends_with("Pair")).count()
+    };
+    let side = |side| Make { side, ..Make::default() };
+    let arm = "Synthetic Lower Arm";
+    let a = t.buy(Kind::Cyberware, arm, "", side("Left"));
+    assert_eq!(pairs(&t), 0);
+    t.buy(Kind::Cyberware, arm, "", side("Right"));
+    assert_eq!(pairs(&t), 1);
+    t.buy(Kind::Cyberware, arm, "", side("Left"));
+    assert_eq!(pairs(&t), 1);
+    t.change(|r, ch| r.remove(ch, &a.guid).unwrap());
+    assert_eq!(pairs(&t), 1);
+    // Two left hands are no pair of hands.
+    let claws = "Claws, Fixed (Hands)";
+    t.buy(Kind::Bioware, claws, "", side("Left"));
+    t.buy(Kind::Bioware, claws, "", side("Left"));
+    assert_eq!(pairs(&t), 1);
+    t.buy(Kind::Bioware, claws, "", side("Right"));
+    assert_eq!(pairs(&t), 2);
+}
+
+/// The data files name conditions by a key; players should see words.
+#[test]
+fn conditions_are_in_words() {
+    let mut t = Table::new("Wesson.chum5");
+    t.buy(Kind::Gear, "Medkit", "", rated(6));
+    let all = t.sheet().situational;
+    assert!(all.iter().any(|s| s.contains("First Aid")), "{all:?}");
+    assert!(!all.iter().any(|s| s.contains("LimitCondition")), "{all:?}");
+}
+
+#[test]
+fn piles_grow_and_shrink() {
+    let mut t = Table::new("Wesson.chum5");
+    let ten = |n: i32| Make { qty: n.into(), choice: "Heavy Pistols", ..Make::default() };
+    let a = t.buy(Kind::Gear, "Ammo: APDS", "", ten(10));
+    assert_eq!(a.cost, 120.into());
+    let b = t.buy(Kind::Gear, "Ammo: APDS", "", ten(30));
+    assert_eq!((b.guid.as_str(), b.cost), (a.guid.as_str(), 360.into()));
+    assert_eq!(t.item(&a.guid).int("qty"), 40);
+    t.undo_last();
+    assert_eq!(t.item(&a.guid).int("qty"), 10);
+    t.undo_last();
+    assert!(find(&t.ch, &a.guid).is_none());
+}
+
+#[test]
+fn too_little_money_changes_nothing() {
+    let mut t = Table::new("Wesson.chum5");
+    t.ch.root.set("nuyen", 10);
+    let before = t.ch.clone();
+    let e = t.try_buy(Kind::Armor, "Armor Jacket", "", Make::default()).unwrap_err();
+    assert!(e.contains("1000¥"), "{e}");
+    assert_eq!(t.ch, before);
+}
+
+#[test]
+fn karma_buys_and_can_be_had_back() {
+    let mut t = Table::new("Wesson.chum5");
+    let start = t.ch.clone();
+    let sheet = t.sheet();
+    let skill = |s: &Sheet, n: &str| s.skills.iter().find(|x| x.name == n).unwrap().clone();
+    let first = sheet
+        .skills
+        .iter()
+        .find(|s| !s.knowledge && s.learned == 0 && s.group.is_empty() && s.enabled)
+        .unwrap();
+    let known = sheet.skills.iter().find(|s| !s.knowledge && s.learned > 1 && s.raise.is_some()).unwrap();
+    let body = sheet.attribute("BOD").unwrap();
+    let spell = t.catalog.by_name("spells", "spells", "Manabolt").unwrap().text("id").to_string();
+
+    let steps = [
+        (Advance::Skill(first.guid.clone()), 2),
+        (Advance::Skill(known.guid.clone()), (known.learned + 1) * 2),
+        (Advance::Attribute("BOD".into()), (body.natural + 1) * 5),
+        (Advance::Specialize(first.guid.clone(), "Testing".into()), 7),
+        (Advance::NewKnowledge("Test Pubs".into(), "Street".into()), 1),
+        (Advance::Spell(spell, String::new()), 5),
+    ];
+    for (what, cost) in &steps {
+        t.change(|r, ch| assert_eq!(r.advance(ch, what, DAY), Ok(*cost), "{what:?}"));
+    }
+    let after = t.sheet();
+    assert_eq!(skill(&after, &first.name).learned, 1);
+    assert_eq!(skill(&after, &first.name).specializations, [("Testing".to_string(), 2)]);
+    assert_eq!(skill(&after, &known.name).learned, known.learned + 1);
+    assert_eq!(after.attribute("BOD").unwrap().natural, body.natural + 1);
+    assert_eq!(skill(&after, "Test Pubs").learned, 1);
+    assert!(t.ch.items("spells", "spell").any(|s| s.text("name") == "Manabolt"));
+    t.change(|r, ch| assert!(r.advance(ch, &steps[3].0, DAY).is_err(), "the same specialization twice"));
+
+    for _ in &steps {
+        t.undo_last();
+    }
+    assert_eq!(t.ch.balance(Currency::Karma), start.balance(Currency::Karma));
+    assert_eq!(compute(&start, &t.settings, &t.catalog).skills.len(), t.sheet().skills.len());
+    assert_eq!(t.sheet().attribute("BOD").unwrap().natural, body.natural);
+}

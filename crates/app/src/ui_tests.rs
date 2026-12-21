@@ -133,3 +133,131 @@ fn skill_names_are_readable() {
     let name = h.get_by_label("Spellcasting").raw_bounds().unwrap();
     assert!(name.width() > 60.0, "only {} wide", name.width());
 }
+
+fn karma(h: &mut Harness<'static, Option<App>>) -> rust_decimal::Decimal {
+    app(h).open.as_ref().unwrap().ch.balance(chummer_core::character::Currency::Karma)
+}
+
+fn nuyen(h: &mut Harness<'static, Option<App>>) -> rust_decimal::Decimal {
+    app(h).open.as_ref().unwrap().ch.balance(chummer_core::character::Currency::Nuyen)
+}
+
+fn write(h: &mut Harness<'static, Option<App>>, field: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, field).focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, field).type_text(text);
+    h.run_steps(3);
+}
+
+/// Money for testing, the way a player would log it.
+fn earn(h: &mut Harness<'static, Option<App>>, currency: chummer_core::character::Currency, amount: i64) {
+    let a = app(h);
+    a.open.as_mut().unwrap().edit(&a.catalog, |ch| {
+        ch.record_manual(currency, amount.into(), "Test", "2080-01-01T00:00:00").unwrap();
+    });
+    h.run_steps(2);
+}
+
+#[test]
+fn gear_is_bought_sold_and_undone() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Munin_Career.chum5", "buy")));
+    earn(&mut h, Currency::Nuyen, 100_000);
+    let count = |h: &mut Harness<'static, Option<App>>| {
+        app(h)
+            .open
+            .as_ref()
+            .unwrap()
+            .ch
+            .items("weapons", "weapon")
+            .filter(|w| w.text("name") == "Ares Predator V")
+            .count()
+    };
+    let (had, before) = (nuyen(&mut h), count(&mut h));
+    click(&mut h, "Combat");
+    click(&mut h, "Buy a weapon");
+    write(&mut h, "Find", "predator v");
+    click(&mut h, "Ares Predator V");
+    click(&mut h, "Buy");
+    assert_eq!(had - nuyen(&mut h), 725.into());
+    assert_eq!(count(&mut h), before + 1);
+    click(&mut h, "Done");
+    click(&mut h, "Ledger");
+    h.get_all_by_label("Undo Purchased Weapon Ares Predator V").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!((nuyen(&mut h), count(&mut h)), (had, before));
+}
+
+#[test]
+fn karma_raises_an_attribute() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Munin_Career.chum5", "raise")));
+    earn(&mut h, Currency::Karma, 500);
+    let value = |h: &mut Harness<'static, Option<App>>| {
+        app(h).open.as_ref().unwrap().sheet.attribute("STR").unwrap().natural
+    };
+    let (had, before) = (karma(&mut h), value(&mut h));
+    click(&mut h, "Raise STR");
+    assert_eq!(value(&mut h), before + 1);
+    assert_eq!(had - karma(&mut h), ((before + 1) * 5).into());
+}
+
+#[test]
+fn a_knowledge_skill_is_learned() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Munin_Career.chum5", "learn")));
+    earn(&mut h, Currency::Karma, 500);
+    let had = karma(&mut h);
+    click(&mut h, "Skills");
+    click(&mut h, "New knowledge skill");
+    write(&mut h, "Name", "Pirate trid");
+    click(&mut h, "Learn");
+    assert!(app(&mut h)
+        .open
+        .as_ref()
+        .unwrap()
+        .sheet
+        .skills
+        .iter()
+        .any(|s| s.name == "Pirate trid" && s.learned == 1));
+    assert_eq!(had - karma(&mut h), 1.into());
+}
+
+#[test]
+fn unfinished_characters_cannot_shop() {
+    let files = chummer_data::list_characters(&fixtures());
+    let f = files.iter().find(|f| !chummer_data::load_character(f).unwrap().created()).unwrap();
+    let mut h = window(Some(f));
+    click(&mut h, "Combat");
+    assert!(h.query_by_label("Buy a weapon").is_none());
+    assert!(h.query_by_label_contains("Still in creation").is_some());
+}
+
+#[test]
+fn ware_costs_essence() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Wesson.chum5", "ware")));
+    earn(&mut h, Currency::Nuyen, 1_000_000);
+    let essence = |h: &mut Harness<'static, Option<App>>| app(h).open.as_ref().unwrap().sheet.essence;
+    let before = essence(&mut h);
+    click(&mut h, "Gear & ware");
+    click(&mut h, "Buy ware");
+    write(&mut h, "Find", "datajack");
+    click(&mut h, "Datajack");
+    assert!(h.query_by_label("Essence 6.00 → 5.90").is_some());
+    click(&mut h, "Buy");
+    assert_eq!((before - essence(&mut h)).normalize().to_string(), "0.1");
+    click(&mut h, "Done");
+    click(&mut h, "Menu for Datajack");
+    click(&mut h, "Sell or throw away");
+    let had = nuyen(&mut h);
+    click(&mut h, "Sell");
+    assert_eq!(nuyen(&mut h) - had, 500.into());
+    assert!(app(&mut h)
+        .open
+        .as_ref()
+        .unwrap()
+        .ch
+        .items("cyberwares", "cyberware")
+        .all(|c| c.text("name") != "Datajack"));
+}

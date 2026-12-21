@@ -175,6 +175,11 @@ impl Element {
         self.nodes.push(Node::Element(e));
     }
 
+    /// Removes every child with this name.
+    pub fn remove(&mut self, name: &str) {
+        self.nodes.retain(|n| !matches!(n, Node::Element(e) if e.name == name));
+    }
+
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }

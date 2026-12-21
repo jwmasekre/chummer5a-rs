@@ -6,14 +6,25 @@
 //! * [`improvement`][]: the modifiers everything else is computed from.
 //! * [`engine`][]: turns a character into a [`engine::Sheet`] of final numbers,
 //!   each with the parts it was added up from.
+//! * [`items`][]: making items from the game data, and what they cost.
+//!   [`bonus`][]: the improvements their bonuses turn into.
+//! * [`shop`][]: buying, selling, wearing and undoing. [`advance`][]: spending
+//!   karma. [`essence`][]: what losing essence does to Magic and Resonance.
 //! * [`dice`][]: rolling.
 
+pub mod advance;
+pub mod bonus;
+mod bonus_table;
 pub mod catalog;
 pub mod character;
+mod costs;
 pub mod dice;
 pub mod dom;
 pub mod engine;
+pub mod essence;
 pub mod expr;
 pub mod improvement;
+pub mod items;
 pub mod num;
 pub mod settings;
+pub mod shop;

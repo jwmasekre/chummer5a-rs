@@ -105,7 +105,13 @@ impl Roster {
         });
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, folder: Option<&Path>, motion: bool) -> Option<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        folder: Option<&Path>,
+        motion: bool,
+    ) -> Option<Action> {
         if let Some(r) = &self.incoming {
             loop {
                 match r.try_recv() {
@@ -139,7 +145,9 @@ impl Roster {
                     out = Some(Action::Open(file));
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Find a runner").desired_width(220.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter).hint_text("Find a runner").desired_width(220.0),
+            );
             if let Some(f) = folder {
                 ui.label(RichText::new(f.display().to_string()).color(p.dim));
             }
@@ -149,10 +157,14 @@ impl Roster {
         });
         ui.add_space(6.0);
         if self.entries.is_empty() && self.incoming.is_none() {
-            nothing(ui, p, match folder {
-                Some(_) => "There are no .chum5 characters in this folder.",
-                None => "Choose the folder where you keep your .chum5 characters.",
-            });
+            nothing(
+                ui,
+                p,
+                match folder {
+                    Some(_) => "There are no .chum5 characters in this folder.",
+                    None => "Choose the folder where you keep your .chum5 characters.",
+                },
+            );
         }
         let filter = self.filter.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -182,7 +194,13 @@ fn entry(ui: &mut egui::Ui, p: &Palette, size: Vec2, e: &Entry, file: &str) -> b
         let hot = response.hovered() || response.has_focus();
         let paint = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         let fill = if hot { p.raised } else { p.panel };
-        paint.rect(r.shrink(1.0), 2.0, fill, egui::Stroke::new(1.0_f32, fade(p.accent, if hot { 1.0 } else { 0.35 })), egui::StrokeKind::Inside);
+        paint.rect(
+            r.shrink(1.0),
+            2.0,
+            fill,
+            egui::Stroke::new(1.0_f32, fade(p.accent, if hot { 1.0 } else { 0.35 })),
+            egui::StrokeKind::Inside,
+        );
         let pic = Rect::from_min_size(r.min + Vec2::splat(12.0), Vec2::splat(88.0));
         let texture = e.card.as_ref().ok().and_then(|c| c.portrait.as_ref());
         match texture {

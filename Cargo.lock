@@ -705,6 +705,7 @@ version = "0.1.0"
 dependencies = [
  "quick-xml 0.37.5",
  "rust_decimal",
+ "uuid",
 ]
 
 [[package]]
@@ -712,6 +713,7 @@ name = "chummer_data"
 version = "0.1.0"
 dependencies = [
  "chummer_core",
+ "rust_decimal",
 ]
 
 [[package]]

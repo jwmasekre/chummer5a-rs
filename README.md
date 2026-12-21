@@ -10,7 +10,7 @@
 
 ## Chummer RS (Rust rewrite, early)
 
-This fork is being rewritten in Rust. It opens existing `.chum5` characters, shows the full sheet, rolls dice, tracks damage, Edge, karma and nuyen, and saves back to the same file. It cannot create characters or buy items yet: see [what works and what does not](docs/rust-parity.md).
+This fork is being rewritten in Rust. It opens existing `.chum5` characters, shows the full sheet, rolls dice, tracks damage, Edge, karma and nuyen, and saves back to the same file. Characters in career mode can buy, fit and sell gear, weapons, armor, cyberware and bioware, and spend karma on attributes, skills, spells and complex forms. It cannot create characters yet: see [what works and what does not](docs/rust-parity.md).
 
 With [Rust](https://rustup.rs) installed, from the top of this repository:
 

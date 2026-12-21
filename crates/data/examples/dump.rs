@@ -11,7 +11,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = compute(&ch, &settings_for(&catalog, &ch).0, &catalog);
     println!("{} ({}), essence {}", ch.display_name(), ch.root.text("metatype"), s.essence);
     for a in &s.attributes {
-        println!("  {:8} {:2} ({:2})  max {} ({})  {:?}", a.abbrev, a.natural, a.total, a.max, a.augmented_max, a.parts);
+        println!(
+            "  {:8} {:2} ({:2})  max {} ({})  {:?}",
+            a.abbrev, a.natural, a.total, a.max, a.augmented_max, a.parts
+        );
     }
     let show = |n: &str, s: &Stat| println!("  {n:18} {:3}  {:?}", s.value, s.parts);
     show("physical CM", &s.physical_cm);
@@ -24,12 +27,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     show("dodge", &s.dodge);
     show("composure", &s.composure);
     println!("  initiative {:?}, movement {:?}, power points {:?}", s.initiative, s.movement, s.power_points);
-    println!("  encumbrance {}, street cred {}, notoriety {}", s.armor_encumbrance, s.street_cred, s.notoriety);
+    println!(
+        "  encumbrance {}, street cred {}, notoriety {}",
+        s.armor_encumbrance, s.street_cred, s.notoriety
+    );
     for k in s.skills.iter().filter(|k| k.rating > 0 || k.native_language) {
         println!("  {:28} {:2} {:?} {:?}", k.name, k.rating, k.pool, k.specializations);
     }
     for w in &s.weapons {
-        println!("  {} [{}] pool {:?} acc {} dv {} ap {} {} rc {} {}", w.name, w.skill, w.pool, w.accuracy, w.damage, w.ap, w.mode, w.rc, w.ammo);
+        println!(
+            "  {} [{}] pool {:?} acc {} dv {} ap {} {} rc {} {}",
+            w.name, w.skill, w.pool, w.accuracy, w.damage, w.ap, w.mode, w.rc, w.ammo
+        );
     }
     println!("  {:#?}", s.situational);
     Ok(())

@@ -14,3 +14,7 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The rules are worked out again thousands of times by the tests.
+[profile.dev.package.chummer_core]
+opt-level = 2

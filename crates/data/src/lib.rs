@@ -51,6 +51,11 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog, Error> {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         catalog.insert(&name, read_xml(&path)?);
     }
+    // The words the data files refer to by a key. Without them the keys show.
+    let words = [dir.join("lang/en-us.xml"), dir.join("../lang/en-us.xml")];
+    if let Some(path) = words.iter().find(|p| p.is_file()) {
+        catalog.insert_phrases(&read_xml(path)?);
+    }
     if catalog.doc("skills").is_none() {
         return Err(at(dir)(&"there is no skills.xml here, so this is not Chummer's data folder"));
     }

@@ -9,12 +9,25 @@ use crate::dom::Element;
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
     docs: BTreeMap<String, Element>,
+    phrases: BTreeMap<String, String>,
 }
 
 impl Catalog {
     /// `name` is the file name without `.xml`.
     pub fn insert(&mut self, name: &str, root: Element) {
         self.docs.insert(name.to_string(), root);
+    }
+
+    /// Takes over the wording of a language file.
+    pub fn insert_phrases(&mut self, root: &Element) {
+        let all = root.child("strings").into_iter().flat_map(|s| s.named("string"));
+        self.phrases.extend(all.map(|s| (s.text("key").to_string(), s.text("text").to_string())));
+    }
+
+    /// The words for a key such as `LimitCondition_InUse`. Anything that is
+    /// not a key stays as it is.
+    pub fn phrase<'a>(&'a self, key: &'a str) -> &'a str {
+        self.phrases.get(key).map_or(key, String::as_str)
     }
 
     pub fn doc(&self, name: &str) -> Option<&Element> {

@@ -7,3 +7,6 @@ license.workspace = true
 
 [dependencies]
 chummer_core = { path = "../core" }
+
+[dev-dependencies]
+rust_decimal = { version = "1", default-features = false, features = ["std", "maths"] }

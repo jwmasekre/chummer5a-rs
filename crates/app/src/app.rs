@@ -28,6 +28,8 @@ pub struct Open {
     pub settings: Settings,
     pub sheet: Sheet,
     pub changed: bool,
+    /// How often it has been changed.
+    pub edits: u64,
     /// Things the numbers do not take into account.
     pub warnings: Vec<String>,
     backed_up: bool,
@@ -48,7 +50,7 @@ impl Open {
         }
         let sheet = compute(&ch, &settings, catalog);
         let path = path.to_path_buf();
-        Ok(Open { path, ch, settings, sheet, changed: false, warnings, backed_up: false })
+        Ok(Open { path, ch, settings, sheet, changed: false, edits: 0, warnings, backed_up: false })
     }
 
     /// Changes the character and works the numbers out again.
@@ -57,6 +59,7 @@ impl Open {
         change(&mut self.ch);
         if self.ch != before {
             self.changed = true;
+            self.edits += 1;
             self.sheet = compute(&self.ch, &self.settings, catalog);
         }
     }
@@ -104,7 +107,8 @@ impl App {
                 Catalog::default()
             }),
             None => {
-                error = Some("The game data is missing: put Chummer's data folder next to the program.".into());
+                error =
+                    Some("The game data is missing: put Chummer's data folder next to the program.".into());
                 Catalog::default()
             }
         };
@@ -248,7 +252,9 @@ impl App {
             }
             return;
         }
-        let Some(next) = self.asking.clone() else { return };
+        let Some(next) = self.asking.clone() else {
+            return;
+        };
         let name = self.open.as_ref().map_or("", |o| o.ch.display_name()).to_string();
         let mut answer = None;
         let shown = egui::Modal::new("unsaved".into()).show(ctx, |ui| {

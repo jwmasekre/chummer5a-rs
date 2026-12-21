@@ -117,9 +117,10 @@ impl DicePanel {
                 if let Some((total, left)) = edge {
                     ui.label(RichText::new(format!("Edge {left} of {total} left")).color(p.warm));
                     ui.horizontal(|ui| {
-                        let push = ui
-                            .add_enabled(left > 0, egui::Button::new("Push the limit"))
-                            .on_hover_text("Spend 1 Edge: add your Edge in dice, sixes roll again, no limit.");
+                        let push =
+                            ui.add_enabled(left > 0, egui::Button::new("Push the limit")).on_hover_text(
+                                "Spend 1 Edge: add your Edge in dice, sixes roll again, no limit.",
+                            );
                         if push.clicked() {
                             let r = roll(&mut self.rng, (pool + total) as usize, None, true);
                             self.second_chance = false;
@@ -127,9 +128,9 @@ impl DicePanel {
                             spend_edge = true;
                         }
                         let again = left > 0 && self.second_chance && !self.log.is_empty();
-                        let again = ui
-                            .add_enabled(again, egui::Button::new("Second chance"))
-                            .on_hover_text("Spend 1 Edge: roll the dice of the last test that did not hit again.");
+                        let again = ui.add_enabled(again, egui::Button::new("Second chance")).on_hover_text(
+                            "Spend 1 Edge: roll the dice of the last test that did not hit again.",
+                        );
                         if again.clicked() {
                             let (name, first) = self.log[0].clone();
                             let r = reroll_failures(&mut self.rng, &first);

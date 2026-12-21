@@ -11,13 +11,11 @@ use rust_decimal::Decimal;
 use crate::catalog::Catalog;
 use crate::character::{Character, Currency, Track};
 use crate::dom::Element;
+use crate::essence::{ANTI_HOLE, HOLE};
 use crate::expr;
 use crate::improvement::{stack, Improvement};
 use crate::num::{div_away, round_away};
 use crate::settings::Settings;
-
-const ESSENCE_HOLE: &str = "b57eadaa-7c3b-4b80-8d79-cbbd922c1196";
-const ESSENCE_ANTIHOLE: &str = "961eac53-0c43-4b19-8741-2872177a3a4c";
 
 /// A final number and what it was added up from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,6 +40,13 @@ pub struct Attribute {
     pub max: i32,
     pub augmented_max: i32,
     pub parts: Vec<(String, i32)>,
+    /// Karma for the next point, if there is one to be had.
+    pub raise: Option<i32>,
+    /// The natural value before karma, and the karma levels on top.
+    pub(crate) floor: i32,
+    pub(crate) karma: i32,
+    /// What the metatype allows, whatever improvements say.
+    pub(crate) metatype_max: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +65,23 @@ pub struct Skill {
     pub pool: Stat,
     /// Name and bonus dice.
     pub specializations: Vec<(String, i32)>,
+    /// The rating that was learned, without what machines add.
+    pub learned: i32,
+    pub max: i32,
+    /// Karma for the next point, and for a specialization.
+    pub raise: Option<i32>,
+    pub specialize: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SkillGroup {
+    pub guid: String,
+    pub name: String,
+    /// The rating all its skills have.
+    pub rating: i32,
+    /// Its skills are no longer all the same.
+    pub broken: bool,
+    pub raise: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +111,14 @@ pub struct Sheet {
     pub is_ai: bool,
     pub attributes: Vec<Attribute>,
     pub skills: Vec<Skill>,
+    pub skill_groups: Vec<SkillGroup>,
+    /// What learning a spell, ritual, preparation or complex form costs.
+    pub spell_cost: i32,
+    pub ritual_cost: i32,
+    pub preparation_cost: i32,
+    pub complex_form_cost: i32,
+    /// What geneware costs, as a factor.
+    pub geneware_cost: Decimal,
     pub weapons: Vec<Weapon>,
     pub essence: Decimal,
     pub physical_cm: Stat,
@@ -139,14 +169,14 @@ pub fn compute(ch: &Character, settings: &Settings, catalog: &Catalog) -> Sheet 
     Engine::new(ch, settings, catalog).sheet()
 }
 
-struct Engine<'a> {
-    ch: &'a Character,
-    set: &'a Settings,
+pub(crate) struct Engine<'a> {
+    pub(crate) ch: &'a Character,
+    pub(crate) set: &'a Settings,
     cat: &'a Catalog,
     imps: Vec<Improvement>,
     names: HashMap<String, String>,
     created: bool,
-    attrs: Vec<Attribute>,
+    pub(crate) attrs: Vec<Attribute>,
     essence: Decimal,
     wounds: i32,
     sustaining: i32,
@@ -154,13 +184,13 @@ struct Engine<'a> {
 
 /// Which number of an improvement to add up.
 #[derive(Clone, Copy)]
-enum By {
+pub(crate) enum By {
     Value,
     Augmented,
 }
 
 impl<'a> Engine<'a> {
-    fn new(ch: &'a Character, set: &'a Settings, cat: &'a Catalog) -> Self {
+    pub(crate) fn new(ch: &'a Character, set: &'a Settings, cat: &'a Catalog) -> Self {
         let imps = ch
             .items("improvements", "improvement")
             .map(Improvement::from_element)
@@ -185,7 +215,7 @@ impl<'a> Engine<'a> {
 
     /// Improvements of a kind that count unconditionally; `name` limits them
     /// to one attribute, skill, ... unless it is "".
-    fn used(&self, kind: &str, name: &str, by: By) -> (Decimal, Vec<&Improvement>) {
+    pub(crate) fn used(&self, kind: &str, name: &str, by: By) -> (Decimal, Vec<&Improvement>) {
         let list: Vec<&Improvement> = self
             .imps
             .iter()
@@ -195,11 +225,11 @@ impl<'a> Engine<'a> {
         stack(&list, |i| value_by(i, by))
     }
 
-    fn value(&self, kind: &str, name: &str) -> i32 {
+    pub(crate) fn value(&self, kind: &str, name: &str) -> i32 {
         round_away(self.used(kind, name, By::Value).0)
     }
 
-    fn has(&self, kind: &str, name: &str) -> bool {
+    pub(crate) fn has(&self, kind: &str, name: &str) -> bool {
         !self.used(kind, name, By::Value).1.is_empty()
     }
 
@@ -215,10 +245,8 @@ impl<'a> Engine<'a> {
         total: i32,
         used: impl Iterator<Item = (&'i Improvement, Decimal)>,
     ) -> Vec<(String, i32)> {
-        let mut parts: Vec<(String, i32)> = used
-            .filter(|(_, v)| !v.is_zero())
-            .map(|(i, v)| (self.source(i), round_away(v)))
-            .collect();
+        let mut parts: Vec<(String, i32)> =
+            used.filter(|(_, v)| !v.is_zero()).map(|(i, v)| (self.source(i), round_away(v))).collect();
         let rest = total - parts.iter().map(|p| p.1).sum::<i32>();
         if rest != 0 {
             parts.push(("Rounding and caps".into(), rest));
@@ -232,16 +260,24 @@ impl<'a> Engine<'a> {
         }
         // names are often stored where a guid would be
         let guid = i.source_name.len() == 36 && i.source_name.matches('-').count() == 4;
-        if i.source_name.is_empty() || guid { i.source.clone() } else { i.source_name.clone() }
+        if i.source_name.is_empty() || guid {
+            i.source.clone()
+        } else {
+            i.source_name.clone()
+        }
     }
 
     // ---- attributes ----
+
+    pub(crate) fn attribute(&self, abbrev: &str) -> Option<&Attribute> {
+        self.attrs.iter().find(|a| a.abbrev == abbrev)
+    }
 
     fn total(&self, abbrev: &str) -> i32 {
         self.attrs.iter().find(|a| a.abbrev == abbrev).map_or(0, |a| a.total)
     }
 
-    fn saved_attribute(&self, abbrev: &str) -> Option<&'a Element> {
+    pub(crate) fn saved_attribute(&self, abbrev: &str) -> Option<&'a Element> {
         self.ch.items("attributes", "attribute").find(|e| e.text("name") == abbrev)
     }
 
@@ -250,7 +286,7 @@ impl<'a> Engine<'a> {
             && self.saved_attribute("BOD").is_some_and(|b| b.int("metatypemax") == 0)
     }
 
-    fn compute_attributes(&mut self) {
+    pub(crate) fn compute_attributes(&mut self) {
         // Edge depends on Depth, armor encumbrance on Strength, and Agility
         // and Reaction on armor encumbrance.
         let mut order: Vec<String> =
@@ -296,7 +332,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn compute_attribute(&self, name: &str) -> Attribute {
+    pub(crate) fn compute_attribute(&self, name: &str) -> Attribute {
         let empty = Element::new("attribute");
         let e = self.saved_attribute(name).unwrap_or(&empty);
         let category = self.ch.root.text("metatypecategory");
@@ -308,6 +344,10 @@ impl<'a> Engine<'a> {
             max: v,
             augmented_max: v,
             parts: Vec::new(),
+            raise: None,
+            floor: v,
+            karma: 0,
+            metatype_max: v,
         };
         let magic = name == "MAG" || name == "MAGAdept";
         if category == "Cyberzombie" && magic {
@@ -368,7 +408,8 @@ impl<'a> Engine<'a> {
         }
         let free = self.value("Attributelevel", name).min(meta_max - meta_min);
         let base_mod = round_away(self.used("Attribute", &base_name, By::Augmented).0);
-        let natural = ((points + free + raw_min + base_mod).max(min) + karma).min(max);
+        let floor = points + free + raw_min + base_mod;
+        let natural = (floor.max(min) + karma).min(max);
 
         let (aug_value, aug_used) = self.used("Attribute", name, By::Augmented);
         let mut cap = meta_aug - meta_max + aug_max_mod;
@@ -384,7 +425,13 @@ impl<'a> Engine<'a> {
         let mut total = meat;
         let mut limbs = (0, 0);
         if matches!(name, "AGI" | "STR") && !self.set.ignore_cyberlimbs {
-            limbs = self.limbs(self.ch.items("cyberwares", "cyberware").collect(), name, max, augmented_max, None);
+            limbs = self.limbs(
+                self.ch.items("cyberwares", "cyberware").collect(),
+                name,
+                max,
+                augmented_max,
+                None,
+            );
             if limbs.0 > 0 {
                 let all = (self.set.limb_count + self.value("AddLimb", "")).max(1);
                 let missing = (all - limbs.0).max(0);
@@ -411,7 +458,20 @@ impl<'a> Engine<'a> {
             }
             total = floor;
         }
-        Attribute { abbrev: name.into(), natural, total, min, max, augmented_max, parts }
+        let raise = self.attribute_cost(name, natural, max, meta_min);
+        Attribute {
+            abbrev: name.into(),
+            natural,
+            total,
+            min,
+            max,
+            augmented_max,
+            parts,
+            raise,
+            floor,
+            karma,
+            metatype_max: meta_max,
+        }
     }
 
     // ---- cyberlimbs ----
@@ -460,11 +520,8 @@ impl<'a> Engine<'a> {
         let kids: Vec<&Element> =
             w.child("children").into_iter().flat_map(|c| c.named("cyberware")).collect();
         if w.flag("inheritattributes") {
-            let v: Vec<i32> = kids
-                .iter()
-                .map(|k| self.limb_attribute(k, name, max, aug_max))
-                .filter(|v| *v > 0)
-                .collect();
+            let v: Vec<i32> =
+                kids.iter().map(|k| self.limb_attribute(k, name, max, aug_max)).filter(|v| *v > 0).collect();
             return v.iter().sum::<i32>() / (v.len().max(1) as i32);
         }
         if w.text("category") != "Cyberlimb" && !is_limb(w) {
@@ -510,7 +567,7 @@ impl<'a> Engine<'a> {
 
     // ---- essence ----
 
-    fn compute_essence(&self) -> Decimal {
+    pub(crate) fn compute_essence(&self) -> Decimal {
         if self.has("CyborgEssence", "") {
             return Decimal::new(1, 1);
         }
@@ -533,11 +590,11 @@ impl<'a> Engine<'a> {
         self.ch.root.dec("prototypetranshuman") > Decimal::ZERO
     }
 
-    fn ware_essence(&self, w: &Element, grade: &str) -> Decimal {
+    pub(crate) fn ware_essence(&self, w: &Element, grade: &str) -> Decimal {
         let rating = w.int("rating");
         match w.text("sourceid") {
-            ESSENCE_HOLE => return Decimal::new(rating.into(), 2),
-            ESSENCE_ANTIHOLE => return Decimal::new((-rating).into(), 2),
+            HOLE => return Decimal::new(rating.into(), 2),
+            ANTI_HOLE => return Decimal::new((-rating).into(), 2),
             _ => {}
         }
         let cost = expr::eval(expr::fixed_value(w.text("ess"), rating), &|n| match n {
@@ -771,7 +828,11 @@ impl<'a> Engine<'a> {
     fn compute_skills(&self) -> Vec<Skill> {
         let saved = self.ch.root.child("newskills");
         let list = |section: &str| {
-            saved.and_then(|s| s.child(section)).into_iter().flat_map(|s| s.named("skill")).collect::<Vec<_>>()
+            saved
+                .and_then(|s| s.child(section))
+                .into_iter()
+                .flat_map(|s| s.named("skill"))
+                .collect::<Vec<_>>()
         };
         let mut raw: Vec<RawSkill> = Vec::new();
         for (section, knowledge) in [("skills", false), ("knoskills", true)] {
@@ -783,9 +844,17 @@ impl<'a> Engine<'a> {
             .flat_map(|g| g.named("group"))
             .map(|g| (g.text("name"), self.group_levels(g, &raw)))
             .collect();
-        raw.iter()
+        let mut skills: Vec<Skill> = raw
+            .iter()
             .map(|r| self.compute_skill(r, groups.get(r.group.as_str()).copied().unwrap_or((0, 0))))
-            .collect()
+            .collect();
+        for i in 0..skills.len() {
+            let raise = self.skill_cost(&skills[i], &skills);
+            let specialize = self.specialization_cost(&skills[i], raw[i].e);
+            skills[i].raise = raise;
+            skills[i].specialize = specialize;
+        }
+        skills
     }
 
     fn raw_skill(&self, e: &'a Element, knowledge: bool) -> Option<RawSkill<'a>> {
@@ -939,20 +1008,19 @@ impl<'a> Engine<'a> {
         }
 
         let no_specs = self.has("DisableSpecializationEffects", &s.key) || !s.e.text("specific").is_empty();
-        let specializations = s
-            .e
-            .child("specs")
-            .into_iter()
-            .flat_map(|l| l.named("spec"))
-            .map(|x| {
-                let bonus = match (no_specs || learned <= 0, x.flag("expertise")) {
-                    (true, _) => 0,
-                    (false, true) => 3,
-                    (false, false) => 2,
-                };
-                (x.text("name").to_string(), bonus)
-            })
-            .collect();
+        let specializations =
+            s.e.child("specs")
+                .into_iter()
+                .flat_map(|l| l.named("spec"))
+                .map(|x| {
+                    let bonus = match (no_specs || learned <= 0, x.flag("expertise")) {
+                        (true, _) => 0,
+                        (false, true) => 3,
+                        (false, false) => 2,
+                    };
+                    (x.text("name").to_string(), bonus)
+                })
+                .collect();
         Skill {
             guid: s.e.text("guid").to_string(),
             name: s.key.clone(),
@@ -966,6 +1034,11 @@ impl<'a> Engine<'a> {
             rating,
             pool,
             specializations,
+            learned,
+            max,
+            // Filled in once all skills are known: groups matter.
+            raise: None,
+            specialize: None,
         }
     }
 
@@ -987,7 +1060,9 @@ impl<'a> Engine<'a> {
 
     fn no_default_penalty(&self, s: &RawSkill) -> bool {
         self.used("RemoveSkillCategoryDefaultPenalty", "", By::Value).1.iter().any(|i| {
-            i.improved.is_empty() || i.improved == s.category || (!s.group.is_empty() && i.improved == s.group)
+            i.improved.is_empty()
+                || i.improved == s.category
+                || (!s.group.is_empty() && i.improved == s.group)
         }) || self
             .used("RemoveSkillDefaultPenalty", "", By::Value)
             .1
@@ -1033,12 +1108,17 @@ impl<'a> Engine<'a> {
             (t > 0).then_some(t as f64)
         });
         let accuracy = match e.text("accuracy") {
-            a if a.contains("Physical") => {
-                expr::eval(a, &|n| (n == "Physical").then_some(limit as f64)).map_or(a.into(), |d| d.to_string())
-            }
+            a if a.contains("Physical") => expr::eval(a, &|n| (n == "Physical").then_some(limit as f64))
+                .map_or(a.into(), |d| d.to_string()),
             a => a.to_string(),
         };
-        let or_dash = |s: &str| if s.is_empty() || s == "0" { "-".to_string() } else { s.to_string() };
+        let or_dash = |s: &str| {
+            if s.is_empty() || s == "0" {
+                "-".to_string()
+            } else {
+                s.to_string()
+            }
+        };
         Weapon {
             name: [e.text("weaponname"), e.text("name")]
                 .into_iter()
@@ -1081,8 +1161,7 @@ impl<'a> Engine<'a> {
             * (one + imp("SprintBonusPercent") / hundred);
         // Cyberlimbs do not count for movement (unless a house rule says so).
         let agi = self.attrs.iter().find(|a| a.abbrev == "AGI")?;
-        let limbs: i32 =
-            agi.parts.iter().filter(|p| p.0 == "Average with cyberlimbs").map(|p| p.1).sum();
+        let limbs: i32 = agi.parts.iter().filter(|p| p.0 == "Average with cyberlimbs").map(|p| p.1).sum();
         let agi = Decimal::from(agi.total - limbs);
         Some((walk * agi, run * agi, sprint))
     }
@@ -1134,7 +1213,8 @@ impl<'a> Engine<'a> {
         let limit_social = stat(vec![("(2 CHA + WIL + ESS) / 3", div_away(social, 3))], &["SocialLimit"]);
 
         let armor = self.compute_armor();
-        let mut resist = vec![("BOD".to_string(), if ai { 0 } else { t("BOD") }), ("Armor".into(), armor.value)];
+        let mut resist =
+            vec![("BOD".to_string(), if ai { 0 } else { t("BOD") }), ("Armor".into(), armor.value)];
         resist.extend(imp("DamageResistance"));
 
         let dice = |start: i32| {
@@ -1161,7 +1241,11 @@ impl<'a> Engine<'a> {
         }
 
         let ess_part = |kind: &str| {
-            if self.has(kind, "") { self.essence.trunc().try_into().unwrap_or(0) } else { 0 }
+            if self.has(kind, "") {
+                self.essence.trunc().try_into().unwrap_or(0)
+            } else {
+                0
+            }
         };
         let adept = root.flag("adept") && root.flag("magenabled");
         let power_points = adept.then(|| {
@@ -1222,6 +1306,12 @@ impl<'a> Engine<'a> {
         self.wounds = wound;
         self.sustaining = sustaining;
         sheet.skills = self.compute_skills();
+        sheet.skill_groups = self.skill_groups(&sheet.skills);
+        sheet.spell_cost = self.spell_cost("Spells");
+        sheet.ritual_cost = self.spell_cost("Rituals");
+        sheet.preparation_cost = self.spell_cost("Preparations");
+        sheet.complex_form_cost = self.complex_form_cost();
+        sheet.geneware_cost = self.less("GenetechCostMultiplier");
         sheet.weapons = self
             .ch
             .items("weapons", "weapon")
@@ -1273,9 +1363,8 @@ impl<'a> Engine<'a> {
             return Some(l.text("limit"));
         }
         let when = i.condition.trim_end_matches('.');
-        let mut same = entries()
-            .filter(|l| l.text("condition").trim_end_matches('.') == when)
-            .map(|l| l.text("limit"));
+        let mut same =
+            entries().filter(|l| l.text("condition").trim_end_matches('.') == when).map(|l| l.text("limit"));
         let first = same.next()?;
         same.all(|l| l == first).then_some(first)
     }
@@ -1293,7 +1382,8 @@ impl<'a> Engine<'a> {
                     _ => i.improved.clone(),
                 };
                 let sign = if i.value > Decimal::ZERO { "+" } else { "" };
-                format!("{sign}{} {what}: {} ({})", i.value.normalize(), i.condition, self.source(i))
+                let when = self.cat.phrase(&i.condition);
+                format!("{sign}{} {what}: {when} ({})", i.value.normalize(), self.source(i))
             })
             .collect();
         out.sort();
@@ -1366,8 +1456,12 @@ fn weapon_skill(category: &str, spec: &str) -> String {
         "Exotic Ranged Weapons" | "Special Weapons" => return format!("Exotic Ranged Weapon ({spec})"),
         "Flamethrowers" => "Exotic Ranged Weapon (Flamethrowers)",
         "Laser Weapons" => "Exotic Ranged Weapon (Laser Weapons)",
-        "Assault Cannons" | "Grenade Launchers" | "Missile Launchers" | "Light Machine Guns"
-        | "Medium Machine Guns" | "Heavy Machine Guns" => "Heavy Weapons",
+        "Assault Cannons"
+        | "Grenade Launchers"
+        | "Missile Launchers"
+        | "Light Machine Guns"
+        | "Medium Machine Guns"
+        | "Heavy Machine Guns" => "Heavy Weapons",
         "Shotguns" | "Sniper Rifles" | "Sporting Rifles" => "Longarms",
         "Throwing Weapons" => "Throwing Weapons",
         "Unarmed" => "Unarmed Combat",
@@ -1379,7 +1473,9 @@ fn weapon_skill(category: &str, spec: &str) -> String {
 /// `({STR}+2)P` or `(STR+2)P` -> `7P`. Text without such a formula, or with
 /// one that cannot be worked out, stays as it is.
 fn resolve_brackets(s: &str, lookup: &dyn Fn(&str) -> Option<f64>) -> String {
-    let (Some(a), Some(b)) = (s.find('('), s.rfind(')')) else { return s.to_string() };
+    let (Some(a), Some(b)) = (s.find('('), s.rfind(')')) else {
+        return s.to_string();
+    };
     if a > b {
         return s.to_string();
     }

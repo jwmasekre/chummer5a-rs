@@ -4,6 +4,8 @@
 mod app;
 mod browser;
 mod dice_panel;
+mod learn;
+mod market;
 mod roster;
 mod sheet;
 mod store;

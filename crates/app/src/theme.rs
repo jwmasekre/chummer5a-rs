@@ -199,7 +199,11 @@ mod tests {
     fn luminance(c: Color32) -> f32 {
         let l = |v: u8| {
             let v = v as f32 / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
     }

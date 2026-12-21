@@ -22,6 +22,23 @@ impl Currency {
     }
 }
 
+/// What an entry in the log paid for, so that it can be taken back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undo {
+    /// Chummer's name for it, such as `AddGear` or `ImproveSkill`.
+    pub kind: &'static str,
+    /// The guid of what was bought (or the short name of an attribute).
+    pub object: String,
+    pub qty: Decimal,
+    pub extra: String,
+}
+
+impl Undo {
+    pub fn new(kind: &'static str, object: &str) -> Undo {
+        Undo { kind, object: object.to_string(), qty: Decimal::ZERO, extra: String::new() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Track {
     Physical,
@@ -102,7 +119,7 @@ impl Character {
         amount: Decimal,
         reason: &str,
         date: &str,
-        guid: &str,
+        undo: Undo,
     ) -> Result<(), &'static str> {
         if amount.is_zero() {
             return Err("the amount is 0");
@@ -115,19 +132,46 @@ impl Character {
             return Err("not enough left");
         }
         let mut e = Element::new("expense");
-        e.set("guid", guid);
+        e.set("guid", uuid::Uuid::new_v4());
         e.set("date", date);
         e.set("amount", amount);
         e.set("reason", reason);
         e.set("type", c.label());
         e.set("refund", "False");
         e.set("forcecareervisible", "False");
+        // Chummer always writes both kinds, with these standing for "not me".
+        let (karma, nuyen) = match c {
+            Currency::Karma => (undo.kind, "AddCyberware"),
+            Currency::Nuyen => ("ImproveAttribute", undo.kind),
+        };
+        let u = e.child_or_add("undo");
+        u.set("karmatype", karma);
+        u.set("nuyentype", nuyen);
+        u.set("objectid", undo.object);
+        u.set("qty", undo.qty.normalize());
+        u.set("extra", undo.extra);
         self.root.child_or_add("expenses").push(e);
+        self.set_balance(c, after);
+        Ok(())
+    }
+
+    /// An entry made by hand: a reward, or something bought at the table.
+    pub fn record_manual(
+        &mut self,
+        c: Currency,
+        amount: Decimal,
+        reason: &str,
+        date: &str,
+    ) -> Result<(), &'static str> {
+        let kind = if amount < Decimal::ZERO { "ManualSubtract" } else { "ManualAdd" };
+        self.record(c, amount, reason, date, Undo::new(kind, ""))
+    }
+
+    pub(crate) fn set_balance(&mut self, c: Currency, after: Decimal) {
         match c {
             Currency::Karma => self.root.set("karma", round_away(after)),
-            Currency::Nuyen => self.root.set("nuyen", after),
+            Currency::Nuyen => self.root.set("nuyen", after.normalize()),
         }
-        Ok(())
     }
 
     pub fn filled(&self, t: Track) -> i32 {
@@ -166,8 +210,8 @@ mod tests {
     #[test]
     fn the_ledger_changes_the_balance_and_keeps_a_log() {
         let mut c = fresh();
-        c.record(Currency::Karma, 6.into(), "run", "2080-01-01T00:00:00", "a").unwrap();
-        c.record(Currency::Karma, (-10).into(), "skill", "2080-01-02T00:00:00", "b").unwrap();
+        c.record_manual(Currency::Karma, 6.into(), "run", "2080-01-01T00:00:00").unwrap();
+        c.record_manual(Currency::Karma, (-10).into(), "skill", "2080-01-02T00:00:00").unwrap();
         assert_eq!(c.balance(Currency::Karma), 1.into());
         assert_eq!(c.earned(Currency::Karma), 6.into());
         assert_eq!(c.items("expenses", "expense").count(), 2);
@@ -177,10 +221,10 @@ mod tests {
     fn bad_entries_change_nothing() {
         let mut c = fresh();
         let before = c.clone();
-        assert!(c.record(Currency::Nuyen, (-101).into(), "", "", "").is_err());
-        assert!(c.record(Currency::Karma, Decimal::new(15, 1), "", "", "").is_err());
-        assert!(c.record(Currency::Karma, 0.into(), "", "", "").is_err());
-        assert!(c.record(Currency::Nuyen, Decimal::MAX, "", "", "").is_err());
+        assert!(c.record_manual(Currency::Nuyen, (-101).into(), "", "").is_err());
+        assert!(c.record_manual(Currency::Karma, Decimal::new(15, 1), "", "").is_err());
+        assert!(c.record_manual(Currency::Karma, 0.into(), "", "").is_err());
+        assert!(c.record_manual(Currency::Nuyen, Decimal::MAX, "", "").is_err());
         assert_eq!(c, before);
     }
 

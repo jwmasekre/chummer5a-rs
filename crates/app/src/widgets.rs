@@ -62,7 +62,15 @@ pub fn breakdown(ui: &mut Ui, p: &Palette, title: &str, parts: &[(String, i32)],
 }
 
 /// A name with a number under it. Glows when it can be clicked.
-pub fn tile(ui: &mut Ui, p: &Palette, size: Vec2, name: &str, value: &str, sub: &str, click: bool) -> Response {
+pub fn tile(
+    ui: &mut Ui,
+    p: &Palette,
+    size: Vec2,
+    name: &str,
+    value: &str,
+    sub: &str,
+    click: bool,
+) -> Response {
     let sense = if click { Sense::click() } else { Sense::hover() };
     let (r, response) = ui.allocate_exact_size(size, sense);
     let label = format!("{name} {value}");
@@ -149,7 +157,13 @@ pub fn monitor(
                         (false, false) => fade(p.danger, 0.7),
                     };
                     let fill = if on { p.danger } else { p.bg };
-                    ui.painter().extend(neon_frame(r.shrink(1.0), 5.0, fill, line, if on { 2.0 } else { 0.0 }));
+                    ui.painter().extend(neon_frame(
+                        r.shrink(1.0),
+                        5.0,
+                        fill,
+                        line,
+                        if on { 2.0 } else { 0.0 },
+                    ));
                     // The last box of a row is where the penalty grows.
                     if !over && (i + 1) % row == 0 {
                         let text = format!("-{}", (i + 1) / row);
