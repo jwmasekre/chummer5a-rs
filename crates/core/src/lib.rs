@@ -21,6 +21,8 @@
 //! * [`requirements`][]: what may be bought or learned at all.
 //! * [`weapons`][]: what a weapon does with all that is on and in it.
 //! * [`vehicles`][]: what a vehicle or drone can do with its modifications.
+//! * [`print`][]: everything worked out, as Chummer prints and exports it.
+//!   [`paper`][]: that as a sheet to print.
 //! * [`dice`][]: rolling.
 
 pub mod advance;
@@ -43,6 +45,8 @@ pub mod improvement;
 pub mod items;
 pub mod lifestyle;
 pub mod num;
+pub mod paper;
+pub mod print;
 pub mod requirements;
 pub mod settings;
 pub mod shop;

@@ -121,6 +121,22 @@ moves it to `removed`.
 `ui_tests.rs` does the same with two windows. It was not tried between two
 computers, or on Windows or macOS.
 
+## Printing and export
+
+`print.rs` in `crates/core` builds the XML that Chummer gives to its character
+sheets. `paper.rs` turns it into a web page, to print or save as PDF from the
+browser, or into plain text. The JSON export is the same data in the form of
+Chummer's export. Pages made by the "Print" button are in `print` in the app's
+own folder.
+
+`printing.rs` prints and exports every test character. By hand, six of
+Chummer's own sheets (`Shadowrun 5`, `Text-Only`, `Game Master Summary`,
+`Vehicles`, `Commlinks`, `Fancy Blocks`) were run on the XML of two characters,
+with their Microsoft-only `node-set` replaced by the common one. All of them
+worked. **There was no export made by Chummer itself to compare with, and
+no import into a virtual tabletop was tried.** Pool and resistance numbers that
+only the export has are ported from the C# code and not checked.
+
 ## Budget
 
 `parity.rs` also compares the budget with what the unfinished characters say is
@@ -172,7 +188,7 @@ of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 | Custom data (`override_`, `custom_`, `amend_`) | Done. Downloading new versions of packs is not |
 | Settings editor, player-made settings | Done, except the options listed on the page under "Not in this app yet" |
 | Only offering what is in the books of the rules | Done |
-| Printing and export | To do |
+| Printing and export | Done, see below, except Chummer's own sheet designs, Squad Manager and sheets in other languages |
 | Translations | To do |
 | GM dashboard, initiative tracker | Done, see below. Chummer has no hosting |
 | Critters and spirits as characters of their own | To do. In a fight they have the numbers from the game data |
@@ -200,4 +216,8 @@ cyberleg movement and carried weight encumbrance.
 
 ## Suggested order
 
-1. Printing and export.
+1. Setting a portrait.
+2. Advanced lifestyles and lifestyle qualities.
+3. A.I. programs, bound spirits and sprites in creation.
+4. Critters as characters of their own.
+5. Translations.

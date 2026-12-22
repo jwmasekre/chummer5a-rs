@@ -281,7 +281,12 @@ impl<'a> Engine<'a> {
             return n.clone();
         }
         // names are often stored where a guid would be
-        let guid = i.source_name.len() == 36 && i.source_name.matches('-').count() == 4;
+        // and ware that comes in pairs has its guid with "Pair" after it
+        let name = i.source_name.strip_suffix("Pair").unwrap_or(&i.source_name);
+        if let Some(n) = self.names.get(name) {
+            return n.clone();
+        }
+        let guid = name.len() == 36 && name.matches('-').count() == 4;
         if i.source_name.is_empty() || guid {
             i.source.clone()
         } else {
@@ -688,7 +693,7 @@ impl<'a> Engine<'a> {
         self.ch.items("armors", "armor").filter(|a| a.flag("equipped")).collect()
     }
 
-    fn armor_total(&self, a: &Element, field: &str, encumbrance: bool) -> i32 {
+    pub(crate) fn armor_total(&self, a: &Element, field: &str, encumbrance: bool) -> i32 {
         if encumbrance && !is_accessory(a.text(field)) {
             return 0;
         }
@@ -1336,39 +1341,41 @@ impl<'a> Engine<'a> {
     }
 
     fn power_points_used(&self) -> Decimal {
+        self.ch.items("powers", "power").map(|p| self.power_cost(p)).sum()
+    }
+
+    /// The power points spent on a power.
+    pub(crate) fn power_cost(&self, p: &Element) -> Decimal {
         let quarter = Decimal::new(25, 2);
-        let cost = |p: &Element| {
-            let (rating, each) = (p.int("rating"), p.dec("pointsperlevel"));
-            // Levels and points that come with something else, such as a
-            // quickened focus. They name the power and its choice.
-            let free = |kind: &str| -> i32 {
-                let list = self.used(kind, p.text("name"), By::Value).1;
-                list.iter().filter(|i| i.unique == p.text("extra")).map(|i| i.rating).sum()
-            };
-            let points = quarter * Decimal::from(free("AdeptPowerFreePoints"));
-            let mut levels = free("AdeptPowerFreeLevels");
-            if each > Decimal::ZERO {
-                levels += (points / each).floor().try_into().unwrap_or(0);
-            }
-            if rating == 0 || (!p.flag("levels") && levels > 0) {
-                return Decimal::ZERO;
-            }
-            let mut out = p.dec("extrapointcost") + Decimal::from(rating) * each;
-            if Decimal::from(levels) * each < points {
-                out += Decimal::from(levels) * each - points;
-            }
-            if p.flag("discounted") {
-                out -= p.dec("adeptway");
-            }
-            out.max(Decimal::ZERO)
+        let (rating, each) = (p.int("rating"), p.dec("pointsperlevel"));
+        // Levels and points that come with something else, such as a
+        // quickened focus. They name the power and its choice.
+        let free = |kind: &str| -> i32 {
+            let list = self.used(kind, p.text("name"), By::Value).1;
+            list.iter().filter(|i| i.unique == p.text("extra")).map(|i| i.rating).sum()
         };
-        self.ch.items("powers", "power").map(cost).sum()
+        let points = quarter * Decimal::from(free("AdeptPowerFreePoints"));
+        let mut levels = free("AdeptPowerFreeLevels");
+        if each > Decimal::ZERO {
+            levels += (points / each).floor().try_into().unwrap_or(0);
+        }
+        if rating == 0 || (!p.flag("levels") && levels > 0) {
+            return Decimal::ZERO;
+        }
+        let mut out = p.dec("extrapointcost") + Decimal::from(rating) * each;
+        if Decimal::from(levels) * each < points {
+            out += Decimal::from(levels) * each - points;
+        }
+        if p.flag("discounted") {
+            out -= p.dec("adeptway");
+        }
+        out.max(Decimal::ZERO)
     }
 
     /// Which limit a limit modifier is about. Some files name it, most point
     /// to an entry of the character. Where that entry is gone, the ones for
     /// the same situation count, if they agree on the limit.
-    fn limit_of(&self, i: &'a Improvement) -> Option<&'a str> {
+    pub(crate) fn limit_of(&self, i: &'a Improvement) -> Option<&'a str> {
         if matches!(i.improved.as_str(), "Physical" | "Mental" | "Social" | "Astral") {
             return Some(&i.improved);
         }

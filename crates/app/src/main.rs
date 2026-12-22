@@ -12,6 +12,7 @@ mod life;
 mod making;
 mod market;
 mod play;
+mod print;
 mod roster;
 mod rules;
 mod seat;

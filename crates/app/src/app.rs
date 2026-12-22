@@ -20,7 +20,7 @@ use crate::roster::Roster;
 use crate::seat::{Place, Seat};
 use crate::store::{self, Prefs};
 use crate::theme::{self, heading, strong, Palette, ThemeId};
-use crate::{browser, campaign, rules, sheet, widgets};
+use crate::{browser, campaign, print, rules, sheet, widgets};
 use chummer_net::lock;
 use chummer_net::protocol::Rolled;
 
@@ -55,13 +55,18 @@ pub struct Open {
 }
 
 /// A name nothing has in a folder yet: `Name.chum5`, `Name 2.chum5`, ...
-fn free_name(dir: &Path, name: &str) -> PathBuf {
+/// A name without what file systems do not like.
+pub fn file_name(name: &str) -> String {
     let plain: String =
         name.chars().map(|c| if c.is_alphanumeric() || " -_'()".contains(c) { c } else { '_' }).collect();
-    let plain = match plain.trim() {
-        "" => "Unnamed",
-        n => n,
-    };
+    match plain.trim() {
+        "" => "Unnamed".into(),
+        n => n.into(),
+    }
+}
+
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let plain = file_name(name);
     let mut all = (1..).map(|i| match i {
         1 => dir.join(format!("{plain}.chum5")),
         n => dir.join(format!("{plain} {n}.chum5")),
@@ -205,6 +210,7 @@ pub struct App {
     quitting: bool,
     pub campaign_ui: campaign::State,
     pub seat: Seat,
+    pub print_ui: print::State,
 }
 
 fn read_library(home: Option<&Path>, others: &[PathBuf]) -> Result<Library, String> {
@@ -247,6 +253,7 @@ impl App {
             quitting: false,
             campaign_ui: Default::default(),
             seat: Seat::None,
+            print_ui: print::State::default(),
         }
     }
 
@@ -584,6 +591,9 @@ impl App {
                         if ui.button("Close").clicked() {
                             self.go(Next::Close, ctx);
                         }
+                        if ui.button("Print").on_hover_text("Print or export this character").clicked() {
+                            self.print_ui.ask(print::Who::One);
+                        }
                         let text = if changed { "Save" } else { "Saved" };
                         if seated {
                             ui.label(RichText::new("Saves itself").color(p.dim));
@@ -594,6 +604,11 @@ impl App {
                 });
             });
         });
+    }
+
+    /// Whether this is the real program and not a test.
+    pub fn for_real(&self) -> bool {
+        self.keep_prefs
     }
 
     fn store_prefs(&mut self) {
@@ -628,6 +643,7 @@ impl App {
             return;
         }
         let Some(next) = self.asking.clone() else {
+            print::show(ctx, &self.prefs.theme.palette(), self);
             return;
         };
         let name = self.open.as_ref().map_or("", |o| o.ch.display_name()).to_string();

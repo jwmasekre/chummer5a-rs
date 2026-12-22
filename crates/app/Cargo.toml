@@ -17,6 +17,8 @@ base64 = "0.22"
 dirs = "5"
 eframe = { version = "0.31", features = ["glow"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+# opens the browser to print from
+open = "5"
 # native open dialogs (the desktop portal on Linux)
 rfd = "0.15"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }

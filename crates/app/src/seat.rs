@@ -123,6 +123,24 @@ impl Gm {
         t.cards.clear();
     }
 
+    /// Gives `f` the rules and data for a runner. Those of the campaign, with
+    /// the id `rules`, are ready.
+    pub fn with_rules<T>(
+        &self,
+        library: &Library,
+        rules: &str,
+        ch: &Character,
+        f: impl FnOnce(&Settings, &Catalog) -> T,
+    ) -> T {
+        match &self.rules {
+            Some((s, c)) if ch.root.text("settings").eq_ignore_ascii_case(rules) => f(s, c),
+            _ => {
+                let l = library.load(ch);
+                f(&l.settings, &l.catalog)
+            }
+        }
+    }
+
     /// Works out the numbers of runners that changed.
     pub fn refresh(&mut self, library: &Library) {
         let t = &mut *lock(&self.table);
@@ -130,17 +148,11 @@ impl Gm {
         let old: Vec<_> = t.campaign.runners.iter().filter(|r| !known(t, &r.id, r.rev)).cloned().collect();
         for r in old {
             let ch = t.campaign.text(&r.id).and_then(|x| Character::parse(&x).map_err(|e| e.to_string()));
-            let card = match (ch, &self.rules) {
-                (Ok(ch), Some((s, c)))
-                    if ch.root.text("settings").eq_ignore_ascii_case(&t.campaign.rules) =>
-                {
+            let card = match ch {
+                Ok(ch) => self.with_rules(library, &t.campaign.rules, &ch, |s, c| {
                     card_of(&r.id, r.rev, "", &ch, &compute(&ch, s, c))
-                }
-                (Ok(ch), _) => {
-                    let l = library.load(&ch);
-                    card_of(&r.id, r.rev, "", &ch, &compute(&ch, &l.settings, &l.catalog))
-                }
-                (Err(e), _) => {
+                }),
+                Err(e) => {
                     Card { id: r.id.clone(), rev: r.rev, name: r.name.clone(), line: e, ..Card::default() }
                 }
             };

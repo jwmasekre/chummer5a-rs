@@ -198,6 +198,14 @@ fn party(ui: &mut Ui, p: &Palette, st: &mut State, t: &mut Table, open: Option<&
         if cards.iter().any(|c| c.created) {
             card(&mut cols[0], p, "Rewards", |ui| rewards(ui, p, st, t, &cards, acts));
         }
+        if !cards.is_empty() {
+            card(&mut cols[0], p, "On paper", |ui| {
+                ui.label(RichText::new("All runners in one document, short or in full.").color(p.dim));
+                if ui.button("Print the party").clicked() {
+                    acts.push(Do::Print);
+                }
+            });
+        }
         card(&mut cols[1], p, "Add a runner", |ui| newcomers(ui, &mut st.name, open, acts));
     });
 }

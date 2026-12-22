@@ -30,6 +30,8 @@ pub enum Do {
     /// Copies the character that is open into the campaign.
     BringOpen,
     BringFile,
+    /// Prints all runners.
+    Print,
     Roll(Test),
     Leave,
     /// Puts the campaign away and leaves it.
@@ -181,6 +183,10 @@ fn act(app: &mut App, ctx: &egui::Context, a: Do) {
                 Some(ch) => ch.map_err(|e| e.to_string()).and_then(|ch| bring(app, ch)),
                 None => Ok(()),
             }
+        }
+        Do::Print => {
+            app.print_ui.ask(crate::print::Who::Party);
+            Ok(())
         }
         Do::Roll(t) => {
             app.dice.load(t);

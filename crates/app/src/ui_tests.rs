@@ -903,3 +903,37 @@ fn a_table_with_two_computers() {
     until("the answer", &mut [&mut pl, &mut gm], |w| shows(w[0], "accepted your changes"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_character_is_printed() {
+    let dir = fresh("print");
+    let mut h = window_in(Some(&fixtures().join("Barrett.chum5")), Some(&dir));
+    click(&mut h, "Print");
+    click(&mut h, "Story");
+    click(&mut h, "Print or make a PDF");
+    let page = std::fs::read_to_string(dir.join("print/Barrett.html")).unwrap();
+    assert!(page.contains("<h1>Barrett</h1>") && page.contains("Barret Model 122"));
+    assert!(!page.contains("<h2>Vitals</h2>"));
+    click(&mut h, "Summary");
+    click(&mut h, "Print or make a PDF");
+    let page = std::fs::read_to_string(dir.join("print/Barrett.html")).unwrap();
+    assert!(page.contains("<h2>In short</h2>"));
+    click(&mut h, "Done");
+    assert!(h.query_by_label("Export JSON").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_party_is_printed() {
+    let dir = fresh("party");
+    let mut h = window_in(None, Some(&dir));
+    found(&mut h, "Seattle Nights");
+    enlist(&mut h, "Munin_Career.chum5");
+    enlist(&mut h, "Glessner.chum5");
+    click(&mut h, "Print the party");
+    click(&mut h, "Print or make a PDF");
+    let page = std::fs::read_to_string(dir.join("print/Seattle Nights.html")).unwrap();
+    assert_eq!(page.matches("<article class=\"short\">").count(), 2);
+    assert!(page.contains("<h1>Munin</h1>") && page.contains("<h1>Glessner</h1>"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
