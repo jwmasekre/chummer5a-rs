@@ -44,11 +44,16 @@ Fuzzy-chargen only with unrounded Essence. That is inferred from the numbers.
 `crates/data/tests/shopping.rs` buys over 1500 catalogue items one at a time,
 saves, and undoes each: nothing is left behind.
 
-Chummer does not store skill pools, limits, armor, condition monitors,
+`crates/data/tests/requirements.rs` checks what those characters own against
+the conditions in the game data: 1502 of 1503 things pass. The other one is a
+pistol with its trigger removed and no smartgun, which the book does ask for.
+
+Chummer does not store skill pools, weapon numbers, limits, armor, condition monitors,
 initiative or movement. The same goes for capacity and availability. Those are
 ported from the C# code and have no recorded
 values to compare with yet. **Check them against Chummer before relying on
-them.**
+them.** For weapons, `shopping.rs` has a few cases worked out by hand: six kinds
+of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 
 ## Parity
 
@@ -61,12 +66,14 @@ them.**
 | Dice: limits, glitches, Push the Limit, Second Chance | Done |
 | Game data browser | Done, shows the raw fields |
 | Buying, fitting, equipping, selling: gear, weapons, accessories, armor, armor mods, cyberware, bioware | Done for characters in career mode |
-| Requirements of items and spells (`required`, `forbidden`) | **Not checked.** The window shows them, the player decides |
+| Requirements of items and spells (`required`, `forbidden`) | Done for items, spells and complex forms. What does not fit is hidden and refused, unless the gamemaster allows it |
 | Karma: attributes, skills, skill groups, specializations, knowledge skills, spells, complex forms | Done for characters in career mode |
 | Karma: qualities, initiation and submersion, adept powers, martial arts, bonding foci | To do |
 | Undo in the ledger | Done for everything above that can be bought, and for manual entries |
 | Vehicles, lifestyles, contacts, dossier | View only |
-| Weapons | Base values only: no accessories, ammunition, smartlink or bonuses |
+| Weapons: accessories, loaded ammunition, smartlink, recoil, ranges, specializations, bonuses | Ported, not checked against Chummer |
+| Loading, firing and unloading | Done, saved the way Chummer does |
+| Vehicle weapons | To do: only the character's own skills are used |
 | Improvements from new items | Done, except the kinds below |
 | Character creation (Priority, Sum to Ten, Karma, Life Modules) | To do |
 | Custom data (`override_`, `custom_`, `amend_`) | To do |
@@ -80,15 +87,18 @@ bonding foci, `addvehicle`, `addparentweaponaccessory`, `choosegear`,
 `selectmodsfromcategory`, `selectpowers`, `skillsoft`, `addqualities` and
 `addware`.
 
+One thing is different on purpose: Chummer adds a weapon's own damage, AP,
+accuracy and range bonuses to its dice pool as well. That looks like a mistake,
+so it is not copied.
+
 Smaller things that are not ported: A.I. home node values, reflex recorder
 optimization, drug attribute modifiers, shapeshifter alternate attributes,
 cyberleg movement and carried weight encumbrance.
 
 ## Suggested order
 
-1. Weapon numbers with accessories and ammunition; item requirements.
-2. Qualities, initiation, foci, adept powers and vehicles.
-3. Character creation.
-4. Custom data and settings.
-5. Printing and export.
-6. Hosting and campaign management.
+1. Qualities, initiation, foci, adept powers and vehicles.
+2. Character creation.
+3. Custom data and settings.
+4. Printing and export.
+5. Hosting and campaign management.

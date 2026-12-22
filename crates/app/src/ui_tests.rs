@@ -261,3 +261,73 @@ fn ware_costs_essence() {
         .items("cyberwares", "cyberware")
         .all(|c| c.text("name") != "Datajack"));
 }
+
+#[test]
+fn a_gun_is_loaded_and_fired() {
+    use chummer_core::character::Currency;
+    use chummer_core::items::{Kind, Make};
+    use chummer_core::shop::{Order, Rules};
+    let mut h = window(Some(&copy("Wesson.chum5", "load")));
+    earn(&mut h, Currency::Nuyen, 100_000);
+    let shots = |h: &mut Harness<'static, Option<App>>| {
+        let s = &app(h).open.as_ref().unwrap().sheet;
+        let w = s.weapons.iter().find(|w| w.name == "Cavalier Deputy").unwrap();
+        w.loaded.as_ref().map(|l| l.shots)
+    };
+    let a = app(&mut h);
+    let data = a.catalog.by_name("gear", "gears", "Ammo: APDS").unwrap();
+    let make = Make { qty: 20.into(), choice: "Heavy Pistols", ..Make::default() };
+    let zero = rust_decimal::Decimal::ZERO;
+    let order = Order {
+        kind: Kind::Gear,
+        data,
+        make,
+        into: "",
+        markup: zero,
+        discount: false,
+        free: false,
+        stack: true,
+    };
+    let settings = chummer_core::settings::Settings::default();
+    a.open.as_mut().unwrap().edit(&a.catalog, |ch| {
+        Rules::new(&settings, &a.catalog).buy(ch, &order, "2080-01-01T00:00:00").unwrap();
+    });
+    click(&mut h, "Combat");
+    // There are two of them.
+    h.get_all_by_label("Ammunition of Cavalier Deputy").next().unwrap().click();
+    h.run_steps(3);
+    h.get_all_by_label_contains("Load 7 APDS").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(shots(&mut h), Some(7));
+    // There are two of them.
+    h.get_all_by_label("Ammunition of Cavalier Deputy").next().unwrap().click();
+    h.run_steps(3);
+    click(&mut h, "Fire 3");
+    assert_eq!(shots(&mut h), Some(4));
+
+    // Agility 6, skill 6, Improved Ability 1, specialization 2; the smartgun is not wireless yet.
+    h.get_all_by_label("Attack with Cavalier Deputy, 15 dice").next().unwrap().click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Roll 15 dice").is_some());
+}
+
+#[test]
+fn what_does_not_fit_needs_the_gamemaster() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Wesson.chum5", "unfit")));
+    earn(&mut h, Currency::Nuyen, 100_000);
+    click(&mut h, "Combat");
+    click(&mut h, "Menu for Survival Knife");
+    click(&mut h, "Add something to it");
+    write(&mut h, "Find", "smartgun system, internal");
+    assert!(h.query_by_label("Smartgun System, Internal").is_none());
+    click(&mut h, "Also show what does not fit");
+    click(&mut h, "Smartgun System, Internal");
+    assert!(h.query_by_label("Does not go on Survival Knife").is_some());
+    let had = nuyen(&mut h);
+    click(&mut h, "Buy");
+    assert_eq!(nuyen(&mut h), had);
+    click(&mut h, "The gamemaster allows it");
+    click(&mut h, "Buy");
+    assert!(nuyen(&mut h) < had);
+}

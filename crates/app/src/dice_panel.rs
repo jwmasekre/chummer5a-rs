@@ -13,6 +13,8 @@ use crate::widgets::{card, die};
 pub struct Test {
     pub name: String,
     pub pool: i32,
+    /// The limit, for tests that have one of their own, such as attacks.
+    pub limit: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +43,7 @@ impl Default for DicePanel {
     fn default() -> Self {
         DicePanel {
             shown: true,
-            test: Test { name: "Dice".into(), pool: 6 },
+            test: Test { name: "Dice".into(), pool: 6, limit: None },
             modifier: 0,
             limit: Limit::None,
             other_limit: 5,
@@ -55,6 +57,13 @@ impl Default for DicePanel {
 impl DicePanel {
     /// Sets the pool, ready to roll.
     pub fn load(&mut self, test: Test) {
+        if let Some(l) = test.limit {
+            self.limit = Limit::Other;
+            self.other_limit = l;
+        } else if self.test.limit.is_some() {
+            // That one was for the last weapon.
+            self.limit = Limit::None;
+        }
         self.test = test;
         self.modifier = 0;
         self.shown = true;

@@ -37,7 +37,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for w in &s.weapons {
         println!(
             "  {} [{}] pool {:?} acc {} dv {} ap {} {} rc {} {}",
-            w.name, w.skill, w.pool, w.accuracy, w.damage, w.ap, w.mode, w.rc, w.ammo
+            w.name,
+            w.skill,
+            w.pool,
+            w.accuracy.text,
+            w.damage.text,
+            w.ap.text,
+            w.mode.text,
+            w.rc.text,
+            w.ammo.text
         );
     }
     println!("  {:#?}", s.situational);

@@ -60,6 +60,12 @@ pub struct Settings {
     /// What restricted and forbidden things cost more, if they do.
     pub restricted_cost: i32,
     pub forbidden_cost: i32,
+    /// Only the best recoil compensation of each kind counts.
+    pub restrict_recoil: bool,
+    pub unarmed_improvements_apply_to_weapons: bool,
+    pub more_lethal_gameplay: bool,
+    /// Do not ask for the arts of Street Grimoire.
+    pub ignore_art: bool,
 }
 
 impl Default for Settings {
@@ -100,6 +106,10 @@ impl Default for Settings {
             mystic_adept_second_magic: false,
             restricted_cost: 1,
             forbidden_cost: 1,
+            restrict_recoil: true,
+            unarmed_improvements_apply_to_weapons: false,
+            more_lethal_gameplay: false,
+            ignore_art: false,
         }
     }
 }
@@ -188,6 +198,10 @@ impl Settings {
             mystic_adept_second_magic: flag("mysadeptsecondmagattribute", d.mystic_adept_second_magic),
             restricted_cost: multiplier(e, "multiplyrestrictedcost", "restrictedcostmultiplier"),
             forbidden_cost: multiplier(e, "multiplyforbiddencost", "forbiddencostmultiplier"),
+            restrict_recoil: flag("restrictrecoil", d.restrict_recoil),
+            unarmed_improvements_apply_to_weapons: flag("unarmedimprovementsapplytoweapons", false),
+            more_lethal_gameplay: flag("morelethalgameplay", false),
+            ignore_art: flag("ignoreart", false),
         }
     }
 }

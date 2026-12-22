@@ -1,5 +1,7 @@
 //! The window for buying things, and the one for selling them.
 
+use std::collections::HashSet;
+
 use chummer_core::bonus::{self, Choice, Context};
 use chummer_core::catalog::Catalog;
 use chummer_core::character::Currency;
@@ -7,6 +9,7 @@ use chummer_core::dom::Element;
 use chummer_core::engine::{compute, Sheet};
 use chummer_core::items::{self, Kind, Make, Prices};
 use chummer_core::shop::{Order, Receipt, Rules};
+use chummer_core::weapons::Weapon;
 use eframe::egui::{self, RichText, Ui};
 use rust_decimal::Decimal;
 
@@ -41,6 +44,12 @@ pub struct Market {
     discount: bool,
     free: bool,
     stack: bool,
+    /// The gamemaster allows what the books do not.
+    lenient: bool,
+    /// Also list what does not fit.
+    everything: bool,
+    /// The ids of what does not fit, and what that was worked out for.
+    unfit: (String, HashSet<String>),
     quote: Option<(String, Quote)>,
     problem: String,
     /// What was just bought.
@@ -118,6 +127,18 @@ fn changes(a: &Sheet, b: &Sheet) -> Vec<String> {
     }
     let dice = |s: &Sheet| format!("{}+{}d6", s.initiative.value, s.initiative.dice);
     say("Initiative", dice(a), dice(b));
+    for x in &a.weapons {
+        let Some(y) = b.weapons.iter().find(|y| y.guid == x.guid) else { continue };
+        let values = |w: &Weapon| {
+            let pool = w.pool.as_ref().map_or("-".into(), |p| p.value.to_string());
+            let rest = [&w.accuracy, &w.damage, &w.ap, &w.mode, &w.rc, &w.ammo, &w.reach, &w.conceal];
+            std::iter::once(pool).chain(rest.map(|s| s.text.clone())).collect::<Vec<_>>()
+        };
+        let names = ["pool", "accuracy", "damage", "AP", "mode", "recoil", "ammo", "reach", "concealability"];
+        for ((n, x1), y1) in names.iter().zip(values(x)).zip(values(y)) {
+            say(&format!("{} {n}", x.name), x1, y1);
+        }
+    }
     let mut skills = 0;
     for x in a.skills.iter().filter(|s| s.enabled) {
         if let Some(y) = b.skills.iter().find(|y| y.guid == x.guid && y.pool.value != x.pool.value) {
@@ -165,6 +186,9 @@ impl Market {
             discount: false,
             free: false,
             stack: true,
+            lenient: false,
+            everything: false,
+            unfit: Default::default(),
             quote: None,
             problem: String::new(),
             bought: String::new(),
@@ -242,7 +266,19 @@ impl Market {
             }
             None => Vec::new(),
         };
+        // Worked out only when the character or the list changed.
+        let key = format!("{} {} {}", o.edits, self.kind, self.side);
+        if self.unfit.0 != key {
+            let rules = Rules::new(&o.settings, catalog);
+            let bad =
+                catalog.list(doc, list).filter(|e| !rules.problems(&o.ch, e, into, self.side).is_empty());
+            self.unfit = (key, bad.map(|e| e.text("id").to_string()).collect());
+        }
+        let (unfit, everything) = (&self.unfit.1, self.everything);
         let allowed = |e: &Element| {
+            if !everything && unfit.contains(e.text("id")) {
+                return false;
+            }
             if e.child("hide").is_some() || e.text("name").starts_with("Essence ") {
                 return false;
             }
@@ -283,6 +319,8 @@ impl Market {
                     });
             }
         });
+        ui.checkbox(&mut self.everything, "Also show what does not fit")
+            .on_hover_text("What the books do not let this character have, or not here");
         let words = self.search.to_lowercase();
         let found: Vec<&Element> = all
             .into_iter()
@@ -305,7 +343,11 @@ impl Market {
                 for e in &found[rows] {
                     ui.horizontal(|ui| {
                         let id = e.text("id");
-                        if ui.selectable_label(self.selected == id, e.text("name")).clicked() {
+                        let mut name = RichText::new(e.text("name"));
+                        if self.unfit.1.contains(id) {
+                            name = name.color(p.dim);
+                        }
+                        if ui.selectable_label(self.selected == id, name).clicked() {
                             self.select(e, kind, o, catalog);
                         }
                         ui.label(RichText::new(e.text("category")).small().color(p.dim));
@@ -321,6 +363,7 @@ impl Market {
         self.mount.clear();
         self.problem.clear();
         self.bought.clear();
+        self.lenient = false;
         self.rating = 1;
         self.qty = e.int("costfor").max(1);
         self.price = items::price_range(e).map_or(0.0, |(lo, _)| lo.to_string().parse().unwrap_or(0.0));
@@ -522,11 +565,12 @@ impl Market {
             stack: self.stack,
         };
         let settings = o.settings.clone();
-        let rules = Rules { settings: &settings, catalog };
+        let rules = Rules { lenient: self.lenient, ..Rules::new(&settings, catalog) };
+        let unfit = !rules.problems(&o.ch, data, parent, self.side).is_empty();
 
         // Worked out only when something changed.
         let key = format!(
-            "{} {} {kind:?} {} {} {grade} {choice} {} {} {mount} {} {} {} {}",
+            "{} {} {kind:?} {} {} {grade} {choice} {} {} {mount} {} {} {} {} {}",
             o.edits,
             self.selected,
             self.rating,
@@ -537,6 +581,7 @@ impl Market {
             self.discount,
             self.free,
             self.stack,
+            self.lenient,
         );
         if self.quote.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut copy = o.ch.clone();
@@ -577,10 +622,8 @@ impl Market {
                 ui.label(RichText::new(e).color(p.danger));
             }
         }
-        let rules_text = conditions(data);
-        if !rules_text.is_empty() {
-            ui.label(RichText::new(rules_text).small().color(p.dim))
-                .on_hover_text("The book has conditions for this. They are not checked here yet.");
+        if unfit {
+            ui.checkbox(&mut self.lenient, "The gamemaster allows it");
         }
         if waiting {
             ui.label(RichText::new("Make a choice above first.").color(p.dim));
@@ -614,28 +657,6 @@ impl Market {
     }
 }
 
-/// What the data says something needs or does not go with, in short.
-fn conditions(data: &Element) -> String {
-    fn leaves(e: &Element, out: &mut Vec<String>) {
-        if e.children().next().is_none() {
-            let t = e.own_text().trim();
-            if t.chars().any(char::is_alphabetic) {
-                out.push(t.to_string());
-            }
-        }
-        e.children().for_each(|c| leaves(c, out));
-    }
-    let list = |field: &str, says: &str| {
-        let mut l = Vec::new();
-        data.child(field).into_iter().for_each(|e| leaves(e, &mut l));
-        let more = if l.len() > 6 { ", …" } else { "" };
-        l.truncate(6);
-        (!l.is_empty()).then(|| format!("{says}: {}{more}.", l.join(", ")))
-    };
-    let all = [list("required", "Needs one or all of"), list("forbidden", "Does not go with")];
-    all.into_iter().flatten().collect::<Vec<_>>().join(" ")
-}
-
 /// Asks what to do with something that is no longer wanted.
 pub struct Selling {
     pub guid: String,
@@ -659,7 +680,7 @@ impl Selling {
         notice: &mut Option<Notice>,
     ) -> bool {
         let settings = o.settings.clone();
-        let rules = Rules { settings: &settings, catalog };
+        let rules = Rules::new(&settings, catalog);
         let mut open = true;
         let shown = egui::Modal::new("selling".into()).show(ctx, |ui| {
             ui.set_width(430.0);

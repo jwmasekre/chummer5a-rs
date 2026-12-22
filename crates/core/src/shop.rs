@@ -10,6 +10,7 @@ use crate::engine::{compute, Sheet};
 use crate::essence;
 use crate::items::{self, inside, Builder, Kind, Make, Prices};
 use crate::num::round_away;
+use crate::requirements::Asker;
 use crate::settings::Settings;
 
 /// The rules a change to a character follows.
@@ -17,6 +18,9 @@ use crate::settings::Settings;
 pub struct Rules<'a> {
     pub settings: &'a Settings,
     pub catalog: &'a Catalog,
+    /// The gamemaster allows what the books do not: requirements that are
+    /// not met become warnings.
+    pub lenient: bool,
 }
 
 /// What to buy.
@@ -52,6 +56,28 @@ pub struct Receipt {
 type Fail = String;
 
 impl<'a> Rules<'a> {
+    pub fn new(settings: &'a Settings, catalog: &'a Catalog) -> Rules<'a> {
+        Rules { settings, catalog, lenient: false }
+    }
+
+    /// Why the books do not let this character have something: empty if they
+    /// do. `into` is the item it goes into.
+    pub fn problems(
+        &self,
+        ch: &Character,
+        data: &Element,
+        into: Option<&Element>,
+        side: &str,
+    ) -> Vec<String> {
+        let sided = data.child("selectside").is_some();
+        let side = match into.map_or("", |i| i.text("location")) {
+            _ if !sided => "",
+            "" => side,
+            s => s,
+        };
+        Asker { ch, settings: self.settings, catalog: self.catalog, into, side }.problems(data)
+    }
+
     fn sheet(&self, ch: &Character) -> Sheet {
         compute(ch, self.settings, self.catalog)
     }
@@ -94,6 +120,11 @@ impl<'a> Rules<'a> {
             }
         };
 
+        let problems = self.problems(ch, order.data, parent, order.make.side);
+        if !problems.is_empty() && !self.lenient {
+            return Err(problems.join(". "));
+        }
+
         let ctx = Context { ch, sheet: &sheet, catalog: self.catalog };
         let mut b = Builder::new(ctx);
         let mut item = b.build(kind, order.data, &order.make, parent);
@@ -109,7 +140,8 @@ impl<'a> Rules<'a> {
             // Worth nothing, so that it cannot be sold at full price either.
             item.set("cost", 0);
         }
-        let mut receipt = Receipt { guid: item.text("guid").into(), ..Receipt::default() };
+        let mut receipt =
+            Receipt { guid: item.text("guid").into(), warnings: problems, ..Receipt::default() };
         let essence_cost = (kind.is_ware() && (parent.is_none() || item.flag("addtoparentess")))
             .then(|| essence::of_ware(ch, self.settings, self.catalog, &item));
 
@@ -286,6 +318,8 @@ impl<'a> Rules<'a> {
         if inner {
             worth -= self.price(ch, &sheet, &top).unwrap_or_default();
         }
+
+        crate::weapons::clear_clips(ch, &gone);
 
         // Weapons and vehicles that came with it, and theirs in turn.
         loop {
@@ -500,7 +534,10 @@ impl<'a> Rules<'a> {
                 let e = items::at_mut(&mut new, &path).expect("just found");
                 let left = e.dec("qty") - undo.map_or(Decimal::ONE, |u| u.dec("qty").max(Decimal::ONE));
                 e.set("qty", left.normalize());
-                if left <= Decimal::ZERO {
+                if left < Decimal::ZERO {
+                    return Err(gone.into());
+                }
+                if left.is_zero() {
                     self.take_out(&mut new, object, false)?;
                 }
             }
@@ -564,7 +601,9 @@ fn undo_kind(kind: Kind, parent: Option<&Element>) -> &'static str {
 }
 
 /// A pile this could be added to.
-fn same(ch: &Character, item: &Element) -> Option<String> {
+pub(crate) fn same(ch: &Character, item: &Element) -> Option<String> {
+    // What is in a weapon is not a pile to add to.
+    let loaded = crate::weapons::in_clips(ch);
     if inside(item).next().is_some() {
         return None;
     }
@@ -575,6 +614,7 @@ fn same(ch: &Character, item: &Element) -> Option<String> {
             && inside(g).next().is_none()
             && g.text("gearname").is_empty()
             && g.text("parentid").is_empty()
+            && !loaded.iter().any(|l| l == g.text("guid"))
     };
     ch.items("gears", "gear").find(fits).map(|g| g.text("guid").to_string())
 }

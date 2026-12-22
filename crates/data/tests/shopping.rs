@@ -13,12 +13,25 @@ use chummer_core::shop::{Order, Receipt, Rules};
 use chummer_data::*;
 use rust_decimal::Decimal;
 
+const FREE: Make<'static> = Make {
+    rating: 0,
+    qty: Decimal::ONE,
+    grade: "Standard",
+    choice: "",
+    side: "",
+    price: None,
+    mount: "",
+    extra_mount: "",
+    from: "",
+    improve: true,
+};
 const DAY: &str = "2080-05-01T20:00:00";
 
 struct Table {
     catalog: Catalog,
     settings: Settings,
     ch: Character,
+    lenient: bool,
 }
 
 impl Table {
@@ -29,11 +42,11 @@ impl Table {
         let mut ch = load_character(&root.join("Chummer.Tests/TestFiles").join(file)).unwrap();
         ch.record_manual(Currency::Nuyen, 5_000_000.into(), "test", DAY).unwrap();
         ch.record_manual(Currency::Karma, 500.into(), "test", DAY).unwrap();
-        Table { settings: Settings::default(), catalog, ch }
+        Table { settings: Settings::default(), catalog, ch, lenient: false }
     }
 
     fn rules(&self) -> Rules<'_> {
-        Rules { settings: &self.settings, catalog: &self.catalog }
+        Rules { lenient: self.lenient, ..Rules::new(&self.settings, &self.catalog) }
     }
 
     fn sheet(&self) -> Sheet {
@@ -74,6 +87,22 @@ impl Table {
     }
 }
 
+impl Table {
+    fn weapon(&self, guid: &str) -> chummer_core::weapons::Weapon {
+        self.sheet().weapons.into_iter().find(|w| w.guid == guid).unwrap()
+    }
+
+    /// Damage, armor piercing and accuracy.
+    fn hits(&self, guid: &str) -> String {
+        let w = self.weapon(guid);
+        format!("{} {} {}", w.damage.text, w.ap.text, w.accuracy.text)
+    }
+
+    fn rounds(&mut self, name: &str, choice: &'static str, n: i32) -> String {
+        self.buy(Kind::Gear, name, "", Make { qty: n.into(), choice, ..FREE }).guid
+    }
+}
+
 fn rated(rating: i32) -> Make<'static> {
     Make { rating, ..Make::default() }
 }
@@ -82,7 +111,9 @@ fn rated(rating: i32) -> Make<'static> {
 /// and leaves nothing behind when it is taken back.
 #[test]
 fn everything_can_be_bought_and_taken_back() {
-    let table = Table::new("Wesson.chum5");
+    let mut table = Table::new("Wesson.chum5");
+    // Not everything goes with everything; that is another test.
+    table.lenient = true;
     let mut start = table.ch.clone();
     start.root.set("nuyen", 900_000_000);
     table.rules().refresh(&mut start);
@@ -231,6 +262,8 @@ fn ware_costs_essence_and_money_by_its_grade() {
 #[test]
 fn a_pair_gives_its_bonus_once() {
     let mut t = Table::new("Wesson.chum5");
+    // Three hands need a gamemaster's blessing.
+    t.lenient = true;
     let pairs = |t: &Table| {
         let l = t.ch.items("improvements", "improvement");
         l.filter(|i| i.text("sourcename").ends_with("Pair")).count()
@@ -330,4 +363,149 @@ fn karma_buys_and_can_be_had_back() {
     assert_eq!(t.ch.balance(Currency::Karma), start.balance(Currency::Karma));
     assert_eq!(compute(&start, &t.settings, &t.catalog).skills.len(), t.sheet().skills.len());
     assert_eq!(t.sheet().attribute("BOD").unwrap().natural, body.natural);
+}
+
+/// Values worked out by hand from the books: an Ares Predator V is 5 (7), 8P,
+/// -1, and this character has +1 accuracy with pistols.
+#[test]
+fn ammunition_changes_what_a_gun_does() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", FREE).guid;
+    assert_eq!(t.hits(&gun), "8P -1 8");
+    for (ammo, result) in [
+        ("Ammo: APDS", "8P -5 8"),
+        ("Ammo: EX-Explosive Rounds", "10P -2 8"),
+        ("Ammo: Gel Rounds", "8S - 8"),
+        ("Ammo: Stick-n-Shock", "6S(e) -5 8"),
+        ("Ammo: Flechette Rounds", "10P(f) +4 8"),
+        ("Ammo: Hollow Points", "9P +1 8"),
+    ] {
+        let id = t.rounds(ammo, "Heavy Pistols", 10);
+        t.change(|r, ch| assert_eq!(r.load(ch, &gun, &id, 15), Ok(10)));
+        assert_eq!(t.hits(&gun), result, "{ammo}");
+    }
+    // Rifle rounds stay out.
+    let other = t.rounds("Ammo: APDS", "Assault Rifles", 10);
+    t.change(|r, ch| assert!(r.load(ch, &gun, &other, 5).is_err()));
+}
+
+#[test]
+fn a_smartlink_needs_wireless() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", FREE).guid;
+    let pool = |t: &Table| t.weapon(&gun).pool.unwrap().value;
+    let before = pool(&t);
+    assert_eq!(t.weapon(&gun).wireless, Some(false));
+    t.change(|r, ch| assert!(r.set_weapon_wireless(ch, &gun, true).is_empty()));
+    // This one is in the glasses: 1 die, not 2.
+    assert_eq!(pool(&t), before + 1);
+    t.change(|r, ch| assert!(r.set_weapon_wireless(ch, &gun, false).is_empty()));
+    assert_eq!(pool(&t), before);
+}
+
+#[test]
+fn shots_come_from_the_pile_and_go_back() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", FREE).guid;
+    let pile = t.rounds("Ammo: APDS", "Heavy Pistols", 40);
+    let all = |t: &Table| -> Decimal {
+        t.ch.items("gears", "gear").filter(|g| g.text("name") == "Ammo: APDS").map(|g| g.dec("qty")).sum()
+    };
+    assert_eq!(t.weapon(&gun).holds, [15]);
+    t.change(|r, ch| assert_eq!(r.load(ch, &gun, &pile, 15), Ok(15)));
+    assert_eq!((t.item(&pile).int("qty"), all(&t)), (25, 40.into()));
+    t.change(|r, ch| assert_eq!(r.fire(ch, &gun, 6), Ok(9)));
+    assert_eq!((t.weapon(&gun).loaded.unwrap().shots, all(&t)), (9, 34.into()));
+    t.change(|r, ch| assert!(r.fire(ch, &gun, 10).is_err()));
+
+    // What is loaded is kept in the file the way Chummer does.
+    let clip = t.item(&gun).child("clips").unwrap().child("clip").unwrap().clone();
+    assert_eq!((clip.int("count"), t.item(clip.text("id")).int("qty")), (9, 9));
+    assert_eq!(Character::parse(&t.ch.to_xml()).unwrap(), t.ch);
+
+    // More of the same goes to the pile, not into the gun.
+    t.rounds("Ammo: APDS", "Heavy Pistols", 10);
+    assert_eq!((t.item(&pile).int("qty"), t.weapon(&gun).loaded.unwrap().shots), (35, 9));
+
+    // Topping up, unloading, and the last shot.
+    t.change(|r, ch| assert_eq!(r.load(ch, &gun, &pile, 15), Ok(15)));
+    assert_eq!(all(&t), 44.into());
+    t.change(|r, ch| r.unload(ch, &gun).map(|_| ()).unwrap());
+    assert_eq!((t.weapon(&gun).loaded, t.item(&pile).int("qty")), (None, 44));
+    t.change(|r, ch| assert_eq!(r.load(ch, &gun, &pile, 1), Ok(1)));
+    t.change(|r, ch| assert_eq!(r.fire(ch, &gun, 1), Ok(0)));
+    assert_eq!((t.weapon(&gun).loaded, all(&t)), (None, 43.into()));
+
+    // Selling the loaded rounds empties the gun.
+    t.change(|r, ch| assert_eq!(r.load(ch, &gun, &pile, 5), Ok(5)));
+    let loaded = t.weapon(&gun).loaded.unwrap().guid;
+    t.change(|r, ch| r.remove(ch, &loaded).unwrap());
+    assert_eq!(t.weapon(&gun).loaded, None);
+}
+
+/// Recoil: 2 of the Ares Alpha, the best of each kind of accessory, and a
+/// third of Strength plus 1. Unfolded legs count apart.
+#[test]
+fn accessories_add_up() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Alpha", "", FREE).guid;
+    let number = |t: &Table| t.weapon(&gun).rc.text.clone();
+    let strength = t.sheet().attribute("STR").unwrap().total;
+    let base = 2 + (strength + 2) / 3 + 1;
+    assert_eq!(number(&t), base.to_string());
+    t.buy(Kind::Accessory, "Bipod", &gun, Make { mount: "Under", ..FREE });
+    assert_eq!(number(&t), format!("{base} ({})", base + 2));
+    t.buy(Kind::Accessory, "Gas-Vent 3 System", &gun, Make { mount: "Barrel", ..FREE });
+    assert_eq!(number(&t), format!("{} ({})", base + 3, base + 5));
+    assert_eq!(t.weapon(&gun).mode.text, "SA/BF/FA");
+    // The grenade launcher under it is a weapon of its own.
+    let all = t.sheet().weapons;
+    let launcher = all.iter().find(|w| w.part_of == "Ares Alpha").unwrap();
+    assert_eq!((&*launcher.skill, &*launcher.ammo.text), ("Heavy Weapons", "6(c)"));
+
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", FREE).guid;
+    let range = &t.weapon(&gun).ranges[0];
+    assert_eq!(range.bands, ["0-5", "6-20", "21-40", "41-60"]);
+    assert_eq!(t.weapon(&gun).range_dice, [0, -1, -3, -6]);
+}
+
+#[test]
+fn what_does_not_fit_is_refused() {
+    let mut t = Table::new("Wesson.chum5");
+    let gun = t.buy(Kind::Weapon, "Ares Predator V", "", FREE).guid;
+    let no = |t: &mut Table, kind, name: &str, into: &str| t.try_buy(kind, name, into, FREE).unwrap_err();
+
+    // Shock pads are for long arms.
+    let e = no(&mut t, Kind::Accessory, "Shock Pad", &gun);
+    assert!(e.starts_with("Only for: ") && e.contains("Shotguns"), "{e}");
+    // Speed loaders are for revolvers.
+    let e = no(&mut t, Kind::Accessory, "Speed Loader", &gun);
+    assert!(e.contains("(cy)"), "{e}");
+    // A second bone lacing, and one of the same.
+    t.buy(Kind::Cyberware, "Bone Lacing (Plastic)", "", FREE);
+    let e = no(&mut t, Kind::Cyberware, "Bone Lacing (Titanium)", "");
+    assert_eq!(e, "Does not go with Bone Lacing (Plastic)");
+    let e = no(&mut t, Kind::Cyberware, "Bone Lacing (Plastic)", "");
+    assert_eq!(e, "Bone Lacing (Plastic) is there already");
+    // One arm to a side.
+    let arm = |side| Make { side, ..FREE };
+    t.buy(Kind::Cyberware, "Obvious Lower Arm", "", arm("Left"));
+    assert!(t.try_buy(Kind::Cyberware, "Obvious Lower Arm", "", arm("Left")).is_err());
+    t.buy(Kind::Cyberware, "Obvious Lower Arm", "", arm("Right"));
+    // A gamemaster may have it otherwise, and is told.
+    t.lenient = true;
+    let r = t.buy(Kind::Cyberware, "Bone Lacing (Titanium)", "", FREE);
+    assert_eq!(r.warnings, ["Does not go with Bone Lacing (Plastic)"]);
+}
+
+#[test]
+fn spells_ask_for_what_the_book_says() {
+    let mut t = Table::new("Munin_Career.chum5");
+    let id = |name: &str| t.catalog.by_name("spells", "spells", name).unwrap().text("id").to_string();
+    let boil = Advance::Spell(id("Boil Blood"), String::new());
+    let mut ch = t.ch.clone();
+    let e = t.rules().advance(&mut ch, &boil, DAY).unwrap_err();
+    assert_eq!(e, "Needs Sacrifice and Blood Magic");
+    t.lenient = true;
+    t.rules().advance(&mut ch, &boil, DAY).unwrap();
 }

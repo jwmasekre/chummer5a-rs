@@ -16,6 +16,7 @@ use crate::expr;
 use crate::improvement::{stack, Improvement};
 use crate::num::{div_away, round_away};
 use crate::settings::Settings;
+pub use crate::weapons::Weapon;
 
 /// A final number and what it was added up from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct Stat {
 }
 
 impl Stat {
-    fn sum(parts: Vec<(String, i32)>) -> Stat {
+    pub(crate) fn sum(parts: Vec<(String, i32)>) -> Stat {
         Stat { value: parts.iter().map(|p| p.1).sum(), parts }
     }
 }
@@ -84,22 +85,6 @@ pub struct SkillGroup {
     pub raise: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Weapon {
-    pub name: String,
-    pub category: String,
-    pub skill: String,
-    /// The skill's pool, before anything the weapon adds.
-    pub pool: Option<i32>,
-    pub damage: String,
-    pub ap: String,
-    pub accuracy: String,
-    pub mode: String,
-    pub rc: String,
-    pub ammo: String,
-    pub reach: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Initiative {
     pub value: i32,
@@ -120,6 +105,8 @@ pub struct Sheet {
     /// What geneware costs, as a factor.
     pub geneware_cost: Decimal,
     pub weapons: Vec<Weapon>,
+    /// How many special weapon modifications there may be.
+    pub special_modifications: i32,
     pub essence: Decimal,
     pub physical_cm: Stat,
     pub stun_cm: Stat,
@@ -172,8 +159,8 @@ pub fn compute(ch: &Character, settings: &Settings, catalog: &Catalog) -> Sheet 
 pub(crate) struct Engine<'a> {
     pub(crate) ch: &'a Character,
     pub(crate) set: &'a Settings,
-    cat: &'a Catalog,
-    imps: Vec<Improvement>,
+    pub(crate) cat: &'a Catalog,
+    pub(crate) imps: Vec<Improvement>,
     names: HashMap<String, String>,
     created: bool,
     pub(crate) attrs: Vec<Attribute>,
@@ -235,7 +222,7 @@ impl<'a> Engine<'a> {
 
     /// The parts of a stat that come from improvements. They add up to the
     /// rounded total even when single improvements are fractions.
-    fn parts(&self, kind: &str, name: &str, by: By) -> Vec<(String, i32)> {
+    pub(crate) fn parts(&self, kind: &str, name: &str, by: By) -> Vec<(String, i32)> {
         let (total, used) = self.used(kind, name, by);
         self.label(round_away(total), used.iter().map(|i| (*i, value_by(i, by))))
     }
@@ -254,7 +241,7 @@ impl<'a> Engine<'a> {
         parts
     }
 
-    fn source(&self, i: &Improvement) -> String {
+    pub(crate) fn source(&self, i: &Improvement) -> String {
         if let Some(n) = self.names.get(&i.source_name) {
             return n.clone();
         }
@@ -273,7 +260,7 @@ impl<'a> Engine<'a> {
         self.attrs.iter().find(|a| a.abbrev == abbrev)
     }
 
-    fn total(&self, abbrev: &str) -> i32 {
+    pub(crate) fn total(&self, abbrev: &str) -> i32 {
         self.attrs.iter().find(|a| a.abbrev == abbrev).map_or(0, |a| a.total)
     }
 
@@ -516,7 +503,7 @@ impl<'a> Engine<'a> {
         1 + pair + self.value("AddLimb", slot)
     }
 
-    fn limb_attribute(&self, w: &Element, name: &str, max: i32, aug_max: i32) -> i32 {
+    pub(crate) fn limb_attribute(&self, w: &Element, name: &str, max: i32, aug_max: i32) -> i32 {
         let kids: Vec<&Element> =
             w.child("children").into_iter().flat_map(|c| c.named("cyberware")).collect();
         if w.flag("inheritattributes") {
@@ -1094,50 +1081,6 @@ impl<'a> Engine<'a> {
 
     // ---- everything else ----
 
-    fn weapon(&self, e: &Element, skills: &[Skill], limit: i32) -> Weapon {
-        let category = e.text("category");
-        let spec = e.text("spec");
-        let skill = match e.text("useskill") {
-            "" => weapon_skill(category, spec),
-            s => s.to_string(),
-        };
-        let found = skills.iter().find(|s| !s.knowledge && s.name == skill);
-        let damage = e.text("damage");
-        let damage = resolve_brackets(damage, &|n| {
-            let t = self.total(n);
-            (t > 0).then_some(t as f64)
-        });
-        let accuracy = match e.text("accuracy") {
-            a if a.contains("Physical") => expr::eval(a, &|n| (n == "Physical").then_some(limit as f64))
-                .map_or(a.into(), |d| d.to_string()),
-            a => a.to_string(),
-        };
-        let or_dash = |s: &str| {
-            if s.is_empty() || s == "0" {
-                "-".to_string()
-            } else {
-                s.to_string()
-            }
-        };
-        Weapon {
-            name: [e.text("weaponname"), e.text("name")]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or("")
-                .to_string(),
-            category: category.to_string(),
-            pool: found.map(|s| s.pool.value),
-            skill,
-            damage,
-            ap: or_dash(e.text("ap")),
-            accuracy,
-            mode: or_dash(e.text("mode")),
-            rc: or_dash(e.text("rc")),
-            ammo: or_dash(e.text("ammo")),
-            reach: or_dash(e.text("reach")),
-        }
-    }
-
     fn movement(&self) -> Option<(Decimal, Decimal, Decimal)> {
         let root = &self.ch.root;
         if root.text("movement") == "Special" {
@@ -1312,11 +1255,8 @@ impl<'a> Engine<'a> {
         sheet.preparation_cost = self.spell_cost("Preparations");
         sheet.complex_form_cost = self.complex_form_cost();
         sheet.geneware_cost = self.less("GenetechCostMultiplier");
-        sheet.weapons = self
-            .ch
-            .items("weapons", "weapon")
-            .map(|w| self.weapon(w, &sheet.skills, sheet.limit_physical.value))
-            .collect();
+        sheet.special_modifications = self.value("SpecialModificationLimit", "");
+        sheet.weapons = self.weapons(&sheet.skills, sheet.limit_physical.value);
         sheet.attributes = self.attrs;
         sheet
     }
@@ -1443,44 +1383,4 @@ fn encumbers(e: &Element) -> bool {
 
 fn armor_mods(a: &Element) -> impl Iterator<Item = &Element> {
     a.child("armormods").into_iter().flat_map(|m| m.named("armormod"))
-}
-
-/// The skill a weapon category uses.
-fn weapon_skill(category: &str, spec: &str) -> String {
-    match category {
-        "Bows" | "Crossbows" => "Archery",
-        "Assault Rifles" | "Carbines" | "Machine Pistols" | "Submachine Guns" => "Automatics",
-        "Blades" => "Blades",
-        "Clubs" | "Improvised Weapons" => "Clubs",
-        "Exotic Melee Weapons" => return format!("Exotic Melee Weapon ({spec})"),
-        "Exotic Ranged Weapons" | "Special Weapons" => return format!("Exotic Ranged Weapon ({spec})"),
-        "Flamethrowers" => "Exotic Ranged Weapon (Flamethrowers)",
-        "Laser Weapons" => "Exotic Ranged Weapon (Laser Weapons)",
-        "Assault Cannons"
-        | "Grenade Launchers"
-        | "Missile Launchers"
-        | "Light Machine Guns"
-        | "Medium Machine Guns"
-        | "Heavy Machine Guns" => "Heavy Weapons",
-        "Shotguns" | "Sniper Rifles" | "Sporting Rifles" => "Longarms",
-        "Throwing Weapons" => "Throwing Weapons",
-        "Unarmed" => "Unarmed Combat",
-        _ => "Pistols",
-    }
-    .to_string()
-}
-
-/// `({STR}+2)P` or `(STR+2)P` -> `7P`. Text without such a formula, or with
-/// one that cannot be worked out, stays as it is.
-fn resolve_brackets(s: &str, lookup: &dyn Fn(&str) -> Option<f64>) -> String {
-    let (Some(a), Some(b)) = (s.find('('), s.rfind(')')) else {
-        return s.to_string();
-    };
-    if a > b {
-        return s.to_string();
-    }
-    match expr::eval(&s[a..=b], lookup) {
-        Some(v) => format!("{}{}{}", &s[..a], round_away(v), &s[b + 1..]),
-        None => s.to_string(),
-    }
 }

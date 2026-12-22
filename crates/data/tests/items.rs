@@ -173,7 +173,7 @@ fn items_are_written_the_same() {
 }
 
 fn rules<'a>(settings: &'a Settings, catalog: &'a Catalog) -> Rules<'a> {
-    Rules { settings, catalog }
+    Rules::new(settings, catalog)
 }
 
 /// What the log says was paid is what the item costs.

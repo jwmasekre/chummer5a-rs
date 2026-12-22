@@ -111,6 +111,15 @@ impl Rules<'_> {
         }
         let sheet = compute(ch, self.settings, self.catalog);
         let mut cost = self.karma_cost(&sheet, a)?;
+        let learned = match a {
+            Advance::Spell(id, _) => self.catalog.by_id("spells", "spells", id),
+            Advance::ComplexForm(id, _) => self.catalog.by_id("complexforms", "complexforms", id),
+            _ => None,
+        };
+        let problems = learned.map(|d| self.problems(ch, d, None, "")).unwrap_or_default();
+        if !problems.is_empty() && !self.lenient {
+            return Err(problems.join(". "));
+        }
         let mut new = ch.clone();
         let (reason, undo) = match a {
             Advance::Attribute(n) => {

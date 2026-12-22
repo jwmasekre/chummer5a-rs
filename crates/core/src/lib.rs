@@ -10,6 +10,8 @@
 //!   [`bonus`][]: the improvements their bonuses turn into.
 //! * [`shop`][]: buying, selling, wearing and undoing. [`advance`][]: spending
 //!   karma. [`essence`][]: what losing essence does to Magic and Resonance.
+//! * [`requirements`][]: what may be bought or learned at all.
+//! * [`weapons`][]: what a weapon does with all that is on and in it.
 //! * [`dice`][]: rolling.
 
 pub mod advance;
@@ -26,5 +28,7 @@ pub mod expr;
 pub mod improvement;
 pub mod items;
 pub mod num;
+pub mod requirements;
 pub mod settings;
 pub mod shop;
+pub mod weapons;

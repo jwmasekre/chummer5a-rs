@@ -28,6 +28,8 @@ pub struct Learn {
     category: String,
     selected: String,
     extra: String,
+    /// The gamemaster allows what the books do not.
+    lenient: bool,
 }
 
 /// What a name such as "Detect [Object]" leaves open.
@@ -44,6 +46,7 @@ impl Learn {
             category: category.into(),
             selected: String::new(),
             extra: String::new(),
+            lenient: false,
         }
     }
 
@@ -90,11 +93,13 @@ impl Learn {
             };
             ui.add_space(8.0);
             let Some(advance) = advance else {
-                nothing(ui, p, "Pick one to see what it costs.");
+                if self.selected.is_empty() {
+                    nothing(ui, p, "Pick one to see what it costs.");
+                }
                 return;
             };
             let settings = o.settings.clone();
-            let rules = Rules { settings: &settings, catalog };
+            let rules = Rules::new(&settings, catalog);
             match rules.karma_cost(&o.sheet, &advance) {
                 Ok(cost) => {
                     let enough = Decimal::from(cost) <= o.ch.balance(Currency::Karma);
@@ -103,7 +108,7 @@ impl Learn {
                         ui.label(RichText::new(format!("{cost} karma")).font(mono(22.0)).color(color));
                         let button = egui::Button::new(RichText::new("Learn").font(strong(18.0)));
                         if ui.add_enabled(enough, button).clicked() {
-                            *notice = Some(spend(o, catalog, &advance));
+                            *notice = Some(spend(o, catalog, &advance, self.lenient));
                             if notice.as_ref().is_some_and(|n| !n.bad) {
                                 open = false;
                             }
@@ -155,6 +160,7 @@ impl Learn {
                         if ui.selectable_label(self.selected == e.text("id"), e.text("name")).clicked() {
                             self.selected = e.text("id").to_string();
                             self.extra.clear();
+                            self.lenient = false;
                         }
                         let note = if has(e) { "known already" } else { e.text("category") };
                         ui.label(RichText::new(note).small().color(p.dim));
@@ -182,9 +188,11 @@ impl Learn {
             .collect();
         ui.label(facts.join(" · "));
         ui.label(RichText::new(format!("{} {}", e.text("source"), e.text("page"))).small().color(p.dim));
-        if e.child("required").is_some() {
-            let text = "The book has conditions for this one. They are not checked here yet.";
-            ui.label(RichText::new(text).small().color(p.warm));
+        let settings = o.settings.clone();
+        let problems = Rules::new(&settings, catalog).problems(&o.ch, e, None, "");
+        if !problems.is_empty() {
+            ui.label(RichText::new(format!("{}.", problems.join(". "))).color(p.danger));
+            ui.checkbox(&mut self.lenient, "The gamemaster allows it");
         }
         let other = |b: &Element| b.children().any(|c| !c.name.starts_with("select"));
         if e.child("bonus").is_some_and(other) {
@@ -215,6 +223,9 @@ impl Learn {
             if self.extra.trim().is_empty() {
                 return None;
             }
+        }
+        if !problems.is_empty() && !self.lenient {
+            return None;
         }
         let (id, extra) = (self.selected.clone(), self.extra.trim().to_string());
         Some(if doc == "spells" { Advance::Spell(id, extra) } else { Advance::ComplexForm(id, extra) })

@@ -8,6 +8,7 @@ use chummer_core::dom::Element;
 use chummer_core::engine::{Skill, Stat};
 use chummer_core::items::{Kind, Prices};
 use chummer_core::shop::{takes, Rules};
+use chummer_core::weapons::{ammo_for, Shown, Weapon};
 use eframe::egui::{self, RichText, Ui, Vec2};
 use rust_decimal::Decimal;
 
@@ -61,6 +62,11 @@ enum Act {
     Sell(String, String),
     Equip(String, bool),
     Wireless(String, bool),
+    /// The guid of a weapon and a number of shots.
+    Fire(String, i32),
+    /// The guids of a weapon and of ammunition ("": charges), and shots.
+    Load(String, String, i32),
+    Unload(String),
     Spend(Advance),
     Learn(What),
     /// The guid of the expense.
@@ -68,9 +74,9 @@ enum Act {
 }
 
 /// Spends karma and says how it went.
-pub fn spend(o: &mut Open, catalog: &Catalog, a: &Advance) -> Notice {
+pub fn spend(o: &mut Open, catalog: &Catalog, a: &Advance, lenient: bool) -> Notice {
     let settings = o.settings.clone();
-    let rules = Rules { settings: &settings, catalog };
+    let rules = Rules { lenient, ..Rules::new(&settings, catalog) };
     let mut result = Ok(0);
     o.edit(catalog, |ch| result = rules.advance(ch, a, &crate::store::now()));
     match result {
@@ -84,7 +90,7 @@ pub fn spend(o: &mut Open, catalog: &Catalog, a: &Advance) -> Notice {
 
 fn act(st: &mut State, o: &mut Open, catalog: &Catalog, act: Act) {
     let settings = o.settings.clone();
-    let rules = Rules { settings: &settings, catalog };
+    let rules = Rules::new(&settings, catalog);
     st.notice = None;
     match act {
         Act::Buy(kinds) => st.market = Some(Market::new(kinds)),
@@ -96,13 +102,40 @@ fn act(st: &mut State, o: &mut Open, catalog: &Catalog, act: Act) {
         Act::Equip(guid, on) => o.edit(catalog, |ch| rules.set_equipped(ch, &guid, on)),
         Act::Wireless(guid, on) => {
             let mut more = Vec::new();
-            o.edit(catalog, |ch| more = rules.set_wireless(ch, &guid, on));
+            let weapon = o.sheet.weapons.iter().any(|w| w.guid == guid);
+            o.edit(catalog, |ch| {
+                more = if weapon {
+                    rules.set_weapon_wireless(ch, &guid, on)
+                } else {
+                    rules.set_wireless(ch, &guid, on)
+                }
+            });
             if !more.is_empty() {
                 let text = "Wireless is on, but not all of it counts.".into();
                 st.notice = Some(Notice { text, bad: false, more });
             }
         }
-        Act::Spend(a) => st.notice = Some(spend(o, catalog, &a)),
+        Act::Fire(guid, n) => {
+            let mut result = Ok(0);
+            o.edit(catalog, |ch| result = rules.fire(ch, &guid, n));
+            st.notice = result.err().map(|e| Notice { text: format!("{e}."), bad: true, more: Vec::new() });
+        }
+        Act::Load(guid, ammo, n) => {
+            let mut result = Ok(0);
+            o.edit(catalog, |ch| result = rules.load(ch, &guid, &ammo, n));
+            st.notice = match result {
+                Ok(got) if got < n => {
+                    let text = format!("Only {got} of {n} shots: that was all there is.");
+                    Some(Notice { text, bad: false, more: Vec::new() })
+                }
+                Ok(_) => None,
+                Err(e) => Some(Notice { text: format!("Not loaded: {e}."), bad: true, more: Vec::new() }),
+            };
+        }
+        Act::Unload(guid) => o.edit(catalog, |ch| {
+            let _ = rules.unload(ch, &guid);
+        }),
+        Act::Spend(a) => st.notice = Some(spend(o, catalog, &a, false)),
         Act::Learn(what) => st.learn = Some(Learn::new(what)),
         Act::Undo(guid) => {
             let mut result = Ok(());
@@ -418,7 +451,7 @@ fn overview(
         ui.horizontal_wrapped(|ui| {
             let mut roll = |ui: &mut Ui, name: &str, stat: &Stat| {
                 if stat_tile(ui, p, size, name, stat, true).clicked() {
-                    *test = Some(Test { name: name.into(), pool: stat.value });
+                    *test = Some(Test { name: name.into(), pool: stat.value, limit: None });
                 }
             };
             roll(ui, "Dodge", &s.dodge);
@@ -431,7 +464,7 @@ fn overview(
             for (name, v) in [("Physical recovery", s.physical_recovery), ("Stun recovery", s.stun_recovery)]
             {
                 if tile(ui, p, size, name, &v.to_string(), "", true).clicked() {
-                    *test = Some(Test { name: name.into(), pool: v });
+                    *test = Some(Test { name: name.into(), pool: v, limit: None });
                 }
             }
         });
@@ -543,7 +576,7 @@ fn skill_row(
         let text = RichText::new(format!("{:>2}", k.pool.value)).font(mono(17.0)).color(p.accent);
         let button = ui.add(egui::Button::new(text).min_size(Vec2::new(40.0, 0.0)));
         if button.on_hover_ui(|ui| breakdown(ui, p, &k.name, &k.pool.parts, k.pool.value)).clicked() {
-            *test = Some(Test { name: k.name.clone(), pool: k.pool.value });
+            *test = Some(Test { name: k.name.clone(), pool: k.pool.value, limit: None });
         }
     }
     ui.vertical(|ui| {
@@ -556,7 +589,11 @@ fn skill_row(
             for (name, bonus) in &k.specializations {
                 let text = RichText::new(format!("{name} +{bonus}")).small().color(p.warm);
                 if ui.add(egui::Button::new(text).small().frame(false)).clicked() && k.pool.value > 0 {
-                    *test = Some(Test { name: format!("{} ({name})", k.name), pool: k.pool.value + bonus });
+                    *test = Some(Test {
+                        name: format!("{} ({name})", k.name),
+                        pool: k.pool.value + bonus,
+                        limit: None,
+                    });
                 }
             }
         });
@@ -599,7 +636,7 @@ fn combat(
                 [("Armor", &s.armor, false), ("Soak", &s.damage_resistance, true), ("Dodge", &s.dodge, true)]
             {
                 if stat_tile(ui, p, size, name, stat, click).clicked() {
-                    *test = Some(Test { name: name.into(), pool: stat.value });
+                    *test = Some(Test { name: name.into(), pool: stat.value, limit: None });
                 }
             }
             if s.armor_encumbrance != 0 {
@@ -608,46 +645,7 @@ fn combat(
             }
         });
     });
-    card(ui, p, "Weapons", |ui| {
-        if s.weapons.is_empty() {
-            nothing(ui, p, "No weapons.");
-            return;
-        }
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            egui::Grid::new("weapons").num_columns(9).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-                for h in ["Pool", "Weapon", "Acc", "Damage", "AP", "Mode", "RC", "Ammo", "Reach"] {
-                    ui.label(RichText::new(h).font(strong(15.0)).color(p.dim));
-                }
-                ui.end_row();
-                for w in &s.weapons {
-                    match w.pool.filter(|v| *v > 0) {
-                        Some(pool) => {
-                            let text = RichText::new(format!("{pool:>2}")).font(mono(17.0)).color(p.accent);
-                            if ui.button(text).on_hover_text(&w.skill).clicked() {
-                                *test = Some(Test { name: w.name.clone(), pool });
-                            }
-                        }
-                        None => {
-                            ui.label(RichText::new("-").color(p.dim))
-                                .on_hover_text(format!("No {} skill", w.skill));
-                        }
-                    }
-                    ui.label(RichText::new(&w.name).font(strong(17.0))).on_hover_text(&w.category);
-                    for v in [&w.accuracy, &w.damage, &w.ap, &w.mode, &w.rc, &w.ammo, &w.reach] {
-                        ui.label(RichText::new(v).font(mono(15.0)));
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        ui.label(
-            RichText::new(
-                "Weapon values are the base ones: accessories, ammunition and smartlinks are not added yet.",
-            )
-            .small()
-            .color(p.dim),
-        );
-    });
+    card(ui, p, "Weapons", |ui| weapons(ui, p, o, catalog, test, acts));
     ui.columns(2, |cols| {
         for (ui, (title, list, name, kind, empty)) in cols.iter_mut().zip([
             ("Weapons carried", "weapons", "weapon", &[Kind::Weapon], "No weapons."),
@@ -665,6 +663,190 @@ fn combat(
             });
         }
     });
+}
+
+fn weapons(
+    ui: &mut Ui,
+    p: &Palette,
+    o: &Open,
+    catalog: &Catalog,
+    test: &mut Option<Test>,
+    acts: &mut Vec<Act>,
+) {
+    if o.sheet.weapons.is_empty() {
+        nothing(ui, p, "No weapons.");
+        return;
+    }
+    let why = |r: egui::Response, w: &Shown| {
+        if !w.why.is_empty() {
+            r.on_hover_text(w.why.join("\n"));
+        }
+    };
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new("weapons").num_columns(10).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
+            for h in ["Pool", "Weapon", "Acc", "Damage", "AP", "Mode", "RC", "Reach", "Ammo", "Wireless"] {
+                ui.label(RichText::new(h).font(strong(15.0)).color(p.dim));
+            }
+            ui.end_row();
+            for w in &o.sheet.weapons {
+                match w.pool.as_ref().filter(|s| s.value > 0) {
+                    Some(pool) => {
+                        let v = pool.value;
+                        let text = RichText::new(format!("{v:>2}")).font(mono(17.0)).color(p.accent);
+                        let parts = pool.parts.iter().enumerate().map(|(i, (n, v))| {
+                            if i == 0 {
+                                format!("{n} {v}")
+                            } else {
+                                format!("{n} {v:+}")
+                            }
+                        });
+                        let hover = format!("{}\n{}", w.skill, parts.collect::<Vec<_>>().join("\n"));
+                        let r = ui.button(text).on_hover_text(hover);
+                        let label = format!("Attack with {}, {v} dice", w.name);
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                        if r.clicked() {
+                            let limit = w.accuracy.text.parse().ok();
+                            *test = Some(Test { name: w.name.clone(), pool: v, limit });
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("-").color(p.dim))
+                            .on_hover_text(format!("No {} skill", w.skill));
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.set_min_width(210.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let color = if w.equipped { p.text } else { p.dim };
+                    ui.label(RichText::new(&w.name).font(strong(17.0)).color(color)).on_hover_ui(|ui| {
+                        ui.label(&w.category);
+                        ui.label(format!("Concealability {}", w.conceal.text));
+                        if !w.equipped {
+                            ui.label("Not equipped");
+                        }
+                    });
+                    if !w.part_of.is_empty() {
+                        ui.label(RichText::new(format!("on {}", w.part_of)).small().color(p.dim));
+                    }
+                    for r in &w.ranges {
+                        let far = |b: &String| b.rsplit('-').next().unwrap_or("").to_string();
+                        let bands: Vec<String> = r.bands.iter().map(far).filter(|b| !b.is_empty()).collect();
+                        let text = format!("{} m", bands.join(" / "));
+                        ui.label(RichText::new(text).small().color(p.dim)).on_hover_ui(|ui| {
+                            ui.label(format!("Ranges: {}", r.name));
+                            let names = ["Short", "Medium", "Long", "Extreme"];
+                            for ((n, b), d) in names.iter().zip(&r.bands).zip(w.range_dice) {
+                                if !b.is_empty() {
+                                    ui.label(format!("{n} {b} m: {d} dice"));
+                                }
+                            }
+                        });
+                    }
+                });
+                for v in [&w.accuracy, &w.damage, &w.ap, &w.mode, &w.rc, &w.reach] {
+                    why(ui.label(RichText::new(&v.text).font(mono(15.0))), v);
+                }
+                ammo(ui, p, o, catalog, w, acts);
+                match w.wireless {
+                    Some(mut on) => {
+                        let r = ui
+                            .checkbox(&mut on, "")
+                            .on_hover_text("Smartgun and other wireless functions of the weapon");
+                        let label = format!("Wireless of {}", w.name);
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &label)
+                        });
+                        if r.clicked() {
+                            acts.push(Act::Wireless(w.guid.clone(), on));
+                        }
+                    }
+                    None => {
+                        ui.label("");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    });
+    ui.label(
+        RichText::new(
+            "Hover over a number to see what it is made of. The limit of an attack is the accuracy.",
+        )
+        .small()
+        .color(p.dim),
+    );
+}
+
+/// What is in the weapon, with a menu to shoot and to load.
+fn ammo(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, w: &Weapon, acts: &mut Vec<Act>) {
+    let short = |n: &str| n.strip_prefix("Ammo: ").unwrap_or(n).to_string();
+    if w.holds.is_empty() {
+        ui.label(RichText::new(&w.ammo.text).font(mono(15.0)));
+        return;
+    }
+    let text = match &w.loaded {
+        Some(l) => {
+            let of = w.holds.iter().find(|h| **h >= l.shots).unwrap_or(&l.shots);
+            format!("{}/{of} {}", l.shots, short(&l.name))
+        }
+        None => format!("empty, {}", w.ammo.text),
+    };
+    let color = if w.loaded.is_some() { p.text } else { p.dim };
+    let r = ui.menu_button(RichText::new(text.trim_end()).font(mono(15.0)).color(color), |ui| {
+        let mut did = None;
+        if let Some(l) = &w.loaded {
+            ui.horizontal(|ui| {
+                ui.label("Fire");
+                for n in [1, 3, 6, 10, 20] {
+                    let b = ui.add_enabled(n <= l.shots, egui::Button::new(n.to_string()));
+                    let label = format!("Fire {n}");
+                    b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                    if b.clicked() {
+                        did = Some(Act::Fire(w.guid.clone(), n));
+                    }
+                }
+            });
+            if ui.button("Unload").clicked() {
+                did = Some(Act::Unload(w.guid.clone()));
+            }
+            ui.separator();
+        }
+        if w.needs_ammo {
+            let mut all = ammo_for(&o.ch, catalog, &w.guid);
+            // What is in it already is no choice.
+            all.retain(|g| w.loaded.as_ref().is_none_or(|l| l.guid != g.text("guid")));
+            for g in &all {
+                for n in &w.holds {
+                    let there = g.dec("qty").normalize();
+                    let text = format!("Load {n} {} (of {there})", short(g.text("name")));
+                    if ui.button(text).clicked() {
+                        did = Some(Act::Load(w.guid.clone(), g.text("guid").into(), *n));
+                    }
+                }
+            }
+            if all.is_empty() {
+                ui.label("There is no ammunition for it.");
+                if o.ch.created() && ui.button("Buy some").clicked() {
+                    did = Some(Act::Buy(&[Kind::Gear]));
+                }
+            }
+        } else {
+            for n in &w.holds {
+                if ui.button(format!("Fill up to {n}")).clicked() {
+                    did = Some(Act::Load(w.guid.clone(), String::new(), *n));
+                }
+            }
+        }
+        if let Some(a) = did {
+            acts.push(a);
+            ui.close_menu();
+        }
+    });
+    let label = format!("Ammunition of {}", w.name);
+    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if !w.ammo.why.is_empty() {
+        r.response.on_hover_text(w.ammo.why.join("\n"));
+    }
 }
 
 fn buy_button(ui: &mut Ui, o: &Open, text: &str, kinds: &'static [Kind], acts: &mut Vec<Act>) {
@@ -715,7 +897,9 @@ impl Shelf<'_> {
                     did = Some(Act::Equip(guid.into(), !on));
                 }
             }
-            if e.child("wirelessbonus").is_some_and(|b| b.children().next().is_some()) {
+            let weapon = o.sheet.weapons.iter().find(|w| w.guid == guid);
+            let wireless = e.child("wirelessbonus").is_some_and(|b| b.children().next().is_some());
+            if wireless || weapon.is_some_and(|w| w.wireless.is_some()) {
                 let on = e.flag("wirelesson");
                 if ui.button(if on { "Turn wireless off" } else { "Turn wireless on" }).clicked() {
                     did = Some(Act::Wireless(guid.into(), !on));
