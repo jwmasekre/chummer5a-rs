@@ -8,7 +8,7 @@ repository as the reference until the rewrite covers it.
 | Crate | Job |
 | --- | --- |
 | `crates/core` | The rules. No files, no window. `compute(character, settings, catalog)` returns every derived number, each with the parts that add up to it. |
-| `crates/data` | Finds and loads `Chummer/data/*.xml`, opens and saves `.chum5` files. |
+| `crates/data` | Finds and loads `Chummer/data/*.xml`, custom data and rules, opens and saves `.chum5` files. |
 | `crates/app` | The window (egui). |
 
 Hosting will be a fourth crate, `crates/net`, as in the Fallout 2d20 app.
@@ -76,6 +76,28 @@ follows the C# code. No test character has logged one, so check these.
 - A magician by priority, a samurai by points and a life in modules are made
   step by step and compared with prices worked out by hand.
 
+`crates/data/tests/custom.rs` applies all 57 packs that come with Chummer, one
+at a time and together as Chummer's own rules use them, without an error. It
+also checks a few of the results. One pack changes nothing, because it lists a
+weapon among the accessories. The tests above use the packs that each character
+names, where Chummer still has them. **ShadowNET Rules, which 15 of those
+characters use, are not part of Chummer** and so are not applied.
+
+## Custom data and rules files
+
+The app reads `customdata` and `settings` folders in three places:
+
+1. its own folder: `chummer-rs` in `~/.config`, `%APPDATA%` or
+   `~/Library/Application Support`
+2. every folder added on the Rules page, such as an installed Chummer
+3. next to the game data
+
+Rules are saved in the format of Chummer's `settings` folder, and characters
+refer to them by the file name, as in Chummer. Players need the same file, and
+the custom data it names.
+
+## Budget
+
 `parity.rs` also compares the budget with what the unfinished characters say is
 left. Karma is the same except for 2, points except for 3, and nuyen except
 for 14. Those files are from version 5.202 or older, which worked out some
@@ -122,8 +144,9 @@ of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 | Character creation: Point Buy, Life Modules | Done, not checked against Chummer |
 | Checks of a new character before play | Ported, not checked. Drones with parts downgraded too far are not noticed |
 | Creation: bound spirits and sprites, A.I. programs, critters | To do |
-| Custom data (`override_`, `custom_`, `amend_`) | To do |
-| Settings editor, player-made settings | To do, the standard rules are used and the sheet says so |
+| Custom data (`override_`, `custom_`, `amend_`) | Done. Downloading new versions of packs is not |
+| Settings editor, player-made settings | Done, except the options listed on the page under "Not in this app yet" |
+| Only offering what is in the books of the rules | Done |
 | Printing and export | To do |
 | Translations | To do |
 | Critter and spirit creation, GM dashboard, initiative tracker | To do |
@@ -138,8 +161,12 @@ One thing is different on purpose: Chummer adds a weapon's own damage, AP,
 accuracy and range bonuses to its dice pool as well. That looks like a mistake,
 so it is not copied.
 
-New characters are offered everything in the game data, whatever books the rules
-name, with the book beside it. Chummer hides the other books.
+Old characters, from before files named their rules, are offered everything in
+the game data, because they do not say which books they use.
+
+Custom data differs in two small ways. When a pack changes an entry that does
+not exist, Chummer leaves an empty entry behind and this app does not. Two of
+Chummer's own packs share an id, so rules name those by their folder.
 
 Smaller things that are not ported: A.I. home node values, reflex recorder
 optimization, drug attribute modifiers, shapeshifter alternate attributes,
@@ -147,6 +174,5 @@ cyberleg movement and carried weight encumbrance.
 
 ## Suggested order
 
-1. Custom data and settings.
-2. Printing and export.
-3. Hosting and campaign management.
+1. Printing and export.
+2. Hosting and campaign management.

@@ -15,16 +15,23 @@ pub struct Prefs {
     pub motion: bool,
     /// Where the characters are.
     pub folder: Option<PathBuf>,
+    /// Where else to look for custom data and rules.
+    pub custom: Vec<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemeId::default(), scanlines: true, motion: true, folder: None }
+        Prefs { theme: ThemeId::default(), scanlines: true, motion: true, folder: None, custom: Vec::new() }
     }
 }
 
+/// The folder for what belongs to the player.
+pub fn home() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("chummer-rs"))
+}
+
 fn path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("chummer-rs/settings.json"))
+    Some(home()?.join("settings.json"))
 }
 
 impl Prefs {

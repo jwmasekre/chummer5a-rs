@@ -9,6 +9,7 @@ mod life;
 mod making;
 mod market;
 mod roster;
+mod rules;
 mod sheet;
 mod store;
 mod theme;

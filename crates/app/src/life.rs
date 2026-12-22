@@ -107,7 +107,7 @@ pub fn lifestyles(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &
     card(ui, p, "Lifestyles", |ui| {
         ui.horizontal(|ui| {
             ui.menu_button("Move in somewhere", |ui| {
-                for l in catalog.list("lifestyles", "lifestyles").filter(|l| l.child("hide").is_none()) {
+                for l in catalog.list("lifestyles", "lifestyles").filter(|l| o.settings.offers(l)) {
                     let per = if l.text("increment").is_empty() { "month" } else { l.text("increment") };
                     let text = format!("{}, {}¥ a {per}", l.text("name"), money(l.dec("cost")));
                     if ui.button(text).clicked() {

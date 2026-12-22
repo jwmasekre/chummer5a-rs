@@ -61,9 +61,27 @@ impl<'a> Rules<'a> {
         Rules { settings, catalog, lenient: false }
     }
 
-    /// Why the books do not let this character have something: empty if they
-    /// do. `into` is the item it goes into.
+    /// Why this character may not have something: empty if it may. `into` is
+    /// the item it goes into.
     pub fn problems(
+        &self,
+        ch: &Character,
+        data: &Element,
+        into: Option<&Element>,
+        side: &str,
+    ) -> Vec<String> {
+        let mut out = self.unmet(ch, data, into, side);
+        if !self.settings.has_book_of(data) && !ch.root.flag("ignorerules") {
+            let code = data.text("source");
+            let book = self.catalog.list("books", "books").find(|b| b.text("code") == code);
+            let book = book.map_or(code, |b| b.text("name"));
+            out.push(format!("It is from {book}, which these rules do not use"));
+        }
+        out
+    }
+
+    /// The same, whatever book it is from.
+    pub(crate) fn unmet(
         &self,
         ch: &Character,
         data: &Element,
@@ -253,6 +271,9 @@ impl<'a> Rules<'a> {
         guid: &str,
         warnings: &mut Vec<String>,
     ) {
+        if !self.settings.enforce_capacity {
+            return;
+        }
         let at = |ch: &Character| {
             let path = items::find(ch, guid)?;
             let e = *items::chain(ch, &path).last()?;

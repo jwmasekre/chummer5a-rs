@@ -9,3 +9,4 @@ license.workspace = true
 quick-xml = "0.37"
 uuid = { version = "1", features = ["v4"] }
 rust_decimal = { version = "1", default-features = false, features = ["std", "maths"] }
+fancy-regex = "0.22.0"

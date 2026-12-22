@@ -1,4 +1,8 @@
-//! File access: the game data folder and saved characters.
+//! File access: the game data folder, custom data and rules, and saved
+//! characters.
+
+mod library;
+pub use library::{Library, Loaded, Pack, Wants};
 
 use std::fs;
 use std::io;
@@ -90,6 +94,10 @@ pub fn load_character(path: &Path) -> Result<Character, Error> {
 /// half a character behind. The first save of a session keeps what was there
 /// before as `<name>.bak` (`keep_backup`).
 pub fn save_character(path: &Path, ch: &Character, keep_backup: bool) -> Result<(), Error> {
+    write_whole(path, &ch.to_xml(), keep_backup)
+}
+
+fn write_whole(path: &Path, text: &str, keep_backup: bool) -> Result<(), Error> {
     let fail = |e: io::Error| at(path)(&e);
     let suffixed = |s: &str| {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -97,7 +105,7 @@ pub fn save_character(path: &Path, ch: &Character, keep_backup: bool) -> Result<
         path.with_file_name(name)
     };
     let tmp = suffixed(".tmp");
-    fs::write(&tmp, ch.to_xml()).map_err(fail)?;
+    fs::write(&tmp, text).map_err(fail)?;
     if keep_backup && path.exists() {
         fs::copy(path, suffixed(".bak")).map_err(fail)?;
     }

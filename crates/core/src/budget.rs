@@ -433,6 +433,9 @@ pub(crate) fn budget(ch: &Character, set: &Settings, cat: &Catalog, sheet: &Shee
             if set.alternate_attribute_karma && !special {
                 from -= e.saved_attribute(&a.abbrev).map_or(0, |x| x.int("metatypemin") - 1);
             }
+            if set.karma_before_points {
+                from -= points;
+            }
             let cost = triangle(from, from + a.karma) * set.karma("karmaattribute");
             let top = a.floor + a.karma;
             karma += e.stretch(cost, a.floor, top, top, &[("AttributeKarmaCost", &a.abbrev)]).max(0);

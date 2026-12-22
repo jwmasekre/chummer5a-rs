@@ -76,6 +76,7 @@ fn grades<'a>(o: &Open, catalog: &'a Catalog, kind: Kind, data: &Element) -> Vec
     }
     catalog
         .list(kind.list().0, "grades")
+        .filter(|g| o.settings.has_book_of(g))
         .map(|g| g.text("name"))
         .filter(|g| *g != "None" && !banned.contains(g))
         .filter(|g| g.contains("(Adapsin)") == (adapsin && kind == Kind::Cyberware))

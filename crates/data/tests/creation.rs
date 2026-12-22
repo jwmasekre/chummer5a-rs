@@ -172,8 +172,10 @@ fn catalog() -> Catalog {
 
 fn preset(catalog: &Catalog, id: &str) -> (Character, Settings) {
     let ch = new_character(catalog, id).unwrap();
-    let (set, known) = settings_for(catalog, &ch);
+    let (mut set, known) = settings_for(catalog, &ch);
     assert!(known);
+    // Everything is tried here. `custom.rs` checks what books do.
+    set.books = None;
     (ch, set)
 }
 

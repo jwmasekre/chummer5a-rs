@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use chummer_core::catalog::Catalog;
 use chummer_core::character::{Character, Currency};
-use chummer_core::create::new_character;
+use chummer_core::create::follow;
 use chummer_core::engine::{compute, Sheet};
 use chummer_core::settings::Settings;
 use chummer_core::shop::Rules;
 use chummer_core::validity::Flaw;
+use chummer_data::{Library, Loaded};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 
 use rust_decimal::Decimal;
@@ -16,14 +17,15 @@ use rust_decimal::Decimal;
 use crate::dice_panel::DicePanel;
 use crate::making::Newcomer;
 use crate::roster::Roster;
-use crate::store::Prefs;
+use crate::store::{self, Prefs};
 use crate::theme::{self, heading, strong, Palette, ThemeId};
-use crate::{browser, sheet, widgets};
+use crate::{browser, rules, sheet, widgets};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Roster,
     Sheet,
+    Rules,
     Data,
 }
 
@@ -62,41 +64,45 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
 }
 
 impl Open {
-    pub fn load(path: &Path, catalog: &Catalog) -> Result<Open, chummer_data::Error> {
+    /// Also returns the game data the character needs.
+    pub fn load(path: &Path, library: &Library) -> Result<(Open, Catalog), chummer_data::Error> {
         let ch = chummer_data::load_character(path)?;
-        let (settings, found) = chummer_data::settings_for(catalog, &ch);
-        let mut warnings = Vec::new();
-        if !found {
-            warnings.push("Made with settings this copy does not have. Using the standard rules.".into());
-        }
-        let custom: Vec<&str> =
-            ch.items("customdatadirectorynames", "directoryname").map(|d| d.own_text()).collect();
-        if !custom.is_empty() {
-            warnings.push(format!("Uses custom data that is not loaded yet: {}", custom.join(", ")));
-        }
-        let mut o = Open::new(ch, settings, catalog);
+        let (mut o, catalog) = Open::new(ch, library);
         o.path = path.to_path_buf();
-        o.warnings = warnings;
         o.changed = false;
-        Ok(o)
+        Ok((o, catalog))
     }
 
     /// A character without a file.
-    fn new(ch: Character, settings: Settings, catalog: &Catalog) -> Open {
-        let sheet = compute(&ch, &settings, catalog);
-        let flaws = Rules::new(&settings, catalog).flaws(&ch);
-        Open {
+    fn new(ch: Character, library: &Library) -> (Open, Catalog) {
+        let Loaded { settings, catalog, warnings } = library.load(&ch);
+        let sheet = compute(&ch, &settings, &catalog);
+        let flaws = Rules::new(&settings, &catalog).flaws(&ch);
+        let o = Open {
             path: PathBuf::new(),
             ch,
             settings,
             sheet,
             changed: true,
             edits: 0,
-            warnings: Vec::new(),
+            warnings,
             flaws,
             before_play: None,
             backed_up: false,
-        }
+        };
+        (o, catalog)
+    }
+
+    /// Works everything out again after the rules changed. Returns the game
+    /// data for them.
+    fn refit(&mut self, library: &Library) -> Catalog {
+        let Loaded { settings, catalog, warnings } = library.load(&self.ch);
+        self.sheet = compute(&self.ch, &settings, &catalog);
+        self.flaws = Rules::new(&settings, &catalog).flaws(&self.ch);
+        self.settings = settings;
+        self.warnings = warnings;
+        self.edits += 1;
+        catalog
     }
 
     /// What there is to spend.
@@ -158,6 +164,10 @@ pub struct App {
     pub prefs: Prefs,
     /// Whether changed preferences are written to disk (not in tests).
     keep_prefs: bool,
+    /// Where the player's own rules and packs are.
+    home: Option<PathBuf>,
+    pub library: Library,
+    /// The game data with the custom data of the open character.
     pub catalog: Catalog,
     pub page: Page,
     pub open: Option<Open>,
@@ -165,10 +175,17 @@ pub struct App {
     pub sheet_ui: sheet::State,
     pub dice: DicePanel,
     data: browser::State,
+    pub rules_ui: rules::State,
     error: Option<String>,
     asking: Option<Next>,
     newcomer: Option<Newcomer>,
     quitting: bool,
+}
+
+fn read_library(home: Option<&Path>, others: &[PathBuf]) -> Result<Library, String> {
+    let data = chummer_data::find_data_dir()
+        .ok_or("The game data is missing: put Chummer's data folder next to the program.")?;
+    Library::open(&data, home, others).map_err(|e| format!("The game data did not load. {e}"))
 }
 
 impl App {
@@ -176,17 +193,12 @@ impl App {
         theme::install_fonts(ctx);
         theme::apply(ctx, &prefs.theme.palette());
         let mut error = None;
-        let catalog = match chummer_data::find_data_dir() {
-            Some(dir) => chummer_data::load_catalog(&dir).unwrap_or_else(|e| {
-                error = Some(format!("The game data did not load. {e}"));
-                Catalog::default()
-            }),
-            None => {
-                error =
-                    Some("The game data is missing: put Chummer's data folder next to the program.".into());
-                Catalog::default()
-            }
-        };
+        // Tests have theirs in the folder with the characters.
+        let home = if keep_prefs { store::home() } else { prefs.folder.clone() };
+        let library = read_library(home.as_deref(), &prefs.custom).unwrap_or_else(|e| {
+            error = Some(e);
+            Library::default()
+        });
         let mut roster = Roster::default();
         if let Some(dir) = &prefs.folder {
             roster.scan(dir, ctx);
@@ -194,13 +206,16 @@ impl App {
         App {
             prefs,
             keep_prefs,
-            catalog,
+            catalog: library.base().clone(),
+            library,
+            home,
             page: Page::Roster,
             open: None,
             roster,
             sheet_ui: Default::default(),
             dice: Default::default(),
             data: Default::default(),
+            rules_ui: Default::default(),
             error,
             asking: None,
             newcomer: None,
@@ -209,13 +224,14 @@ impl App {
     }
 
     pub fn open_file(&mut self, path: &Path) {
-        match Open::load(path, &self.catalog) {
+        match Open::load(path, &self.library) {
             Ok(o) => self.show(o),
             Err(e) => self.error = Some(format!("That character did not open. {e}")),
         }
     }
 
-    fn show(&mut self, o: Open) {
+    fn show(&mut self, (o, catalog): (Open, Catalog)) {
+        self.catalog = catalog;
         self.sheet_ui = sheet::State::new(&o);
         // There is nothing to roll yet, and the room is needed.
         self.dice.shown = o.ch.created();
@@ -224,13 +240,57 @@ impl App {
     }
 
     fn create(&mut self, [name, preset]: [String; 2]) {
-        match new_character(&self.catalog, &preset) {
+        match self.library.begin(&preset) {
             Ok(mut ch) => {
                 ch.root.set("alias", name);
-                let (settings, _) = chummer_data::settings_for(&self.catalog, &ch);
-                self.show(Open::new(ch, settings, &self.catalog));
+                self.show(Open::new(ch, &self.library));
             }
             Err(e) => self.error = Some(format!("No new character: {e}.")),
+        }
+    }
+
+    /// The rules or the custom data may be different now.
+    fn refit(&mut self) {
+        self.catalog = match &mut self.open {
+            Some(o) => o.refit(&self.library),
+            None => self.library.base().clone(),
+        };
+    }
+
+    fn read_again(&mut self) {
+        match read_library(self.home.as_deref(), &self.prefs.custom) {
+            Ok(l) => {
+                self.library = l;
+                self.refit();
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn rules_action(&mut self, a: rules::Action) {
+        match a {
+            rules::Action::Changed => self.refit(),
+            rules::Action::Reload => {
+                self.read_again();
+                self.rules_ui.say("Everything was read again.".into(), false);
+            }
+            rules::Action::Use(id) => {
+                let (Some(o), Some(r)) = (&mut self.open, self.library.rules(&id)) else { return };
+                follow(&mut o.ch, r);
+                o.changed = true;
+                self.refit();
+            }
+            rules::Action::AddFolder => {
+                let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+                let before = self.library.packs().len();
+                if !self.prefs.custom.contains(&dir) {
+                    self.prefs.custom.push(dir);
+                    self.store_prefs();
+                }
+                self.read_again();
+                let new = self.library.packs().len().saturating_sub(before);
+                self.rules_ui.say(format!("The folder has {new} new packs of custom data."), false);
+            }
         }
     }
 
@@ -268,6 +328,7 @@ impl App {
             Next::New(how) => self.create(how),
             Next::Close => {
                 self.open = None;
+                self.catalog = self.library.base().clone();
                 self.page = Page::Roster;
                 if let Some(dir) = &self.prefs.folder {
                     self.roster.scan(dir, ctx);
@@ -303,6 +364,7 @@ impl App {
                 if let Some(name) = &name {
                     tab(ui, Page::Sheet, name);
                 }
+                tab(ui, Page::Rules, "Rules");
                 tab(ui, Page::Data, "Data");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -357,7 +419,7 @@ impl App {
             return;
         }
         if let Some(n) = &mut self.newcomer {
-            let (stays, how) = n.show(ctx, &self.prefs.theme.palette(), &self.catalog);
+            let (stays, how) = n.show(ctx, &self.prefs.theme.palette(), self.library.base());
             if !stays {
                 self.newcomer = None;
             }
@@ -409,6 +471,11 @@ impl App {
         if changed && !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.asking = Some(Next::Quit);
+        } else if self.rules_ui.unsaved() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quitting = false;
+            self.page = Page::Rules;
+            self.error = Some("Save or discard the changes to these rules first.".into());
         }
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
             self.save();
@@ -440,6 +507,12 @@ impl App {
                 }
                 None => self.page = Page::Roster,
             },
+            Page::Rules => {
+                let a = self.rules_ui.show(ui, &p, &mut self.library, self.open.as_ref());
+                if let Some(a) = a {
+                    self.rules_action(a);
+                }
+            }
             Page::Data => browser::show(ui, &p, &mut self.data, &self.catalog),
         });
         self.dialogs(ctx);

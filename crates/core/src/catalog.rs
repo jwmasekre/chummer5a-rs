@@ -1,6 +1,7 @@
 //! The game data: the files of `Chummer/data`, by name.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rust_decimal::Decimal;
 
@@ -8,20 +9,22 @@ use crate::dom::Element;
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
-    docs: BTreeMap<String, Element>,
-    phrases: BTreeMap<String, String>,
+    // Shared, so that a copy with custom data only holds what differs.
+    docs: BTreeMap<String, Arc<Element>>,
+    phrases: Arc<BTreeMap<String, String>>,
 }
 
 impl Catalog {
     /// `name` is the file name without `.xml`.
     pub fn insert(&mut self, name: &str, root: Element) {
-        self.docs.insert(name.to_string(), root);
+        self.docs.insert(name.to_string(), Arc::new(root));
     }
 
     /// Takes over the wording of a language file.
     pub fn insert_phrases(&mut self, root: &Element) {
         let all = root.child("strings").into_iter().flat_map(|s| s.named("string"));
-        self.phrases.extend(all.map(|s| (s.text("key").to_string(), s.text("text").to_string())));
+        Arc::make_mut(&mut self.phrases)
+            .extend(all.map(|s| (s.text("key").to_string(), s.text("text").to_string())));
     }
 
     /// The words for a key such as `LimitCondition_InUse`. Anything that is
@@ -31,7 +34,12 @@ impl Catalog {
     }
 
     pub fn doc(&self, name: &str) -> Option<&Element> {
-        self.docs.get(name)
+        self.docs.get(name).map(|d| &**d)
+    }
+
+    /// A file to change. Other copies of the catalog keep theirs.
+    pub fn doc_mut(&mut self, name: &str) -> Option<&mut Element> {
+        self.docs.get_mut(name).map(Arc::make_mut)
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

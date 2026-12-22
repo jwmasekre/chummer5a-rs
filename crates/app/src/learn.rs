@@ -30,6 +30,8 @@ pub struct Learn {
     extra: String,
     /// The gamemaster allows what the books do not.
     lenient: bool,
+    /// Also show what is in books the rules do not use.
+    everything: bool,
 }
 
 /// What a name such as "Detect [Object]" leaves open.
@@ -47,6 +49,7 @@ impl Learn {
             selected: String::new(),
             extra: String::new(),
             lenient: false,
+            everything: false,
         }
     }
 
@@ -155,6 +158,9 @@ impl Learn {
         ui.horizontal(|ui| {
             let l = ui.label("Find");
             ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(260.0)).labelled_by(l.id);
+            if o.settings.books.is_some() {
+                ui.checkbox(&mut self.everything, "Also from other books");
+            }
         });
         let has = |e: &Element| {
             blank(e.text("name")).is_none() && o.ch.items(list, own).any(|x| x.text("name") == e.text("name"))
@@ -162,7 +168,7 @@ impl Learn {
         let words = self.search.to_lowercase();
         let found: Vec<&Element> = catalog
             .list(doc, list)
-            .filter(|e| e.child("hide").is_none())
+            .filter(|e| e.child("hide").is_none() && (self.everything || o.settings.has_book_of(e)))
             .filter(|e| {
                 let text = format!("{} {} {}", e.text("name"), e.text("category"), e.text("descriptor"))
                     .to_lowercase();

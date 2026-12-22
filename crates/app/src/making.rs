@@ -19,7 +19,7 @@ use crate::traits::{answered, ask, questions, Asked, Asking};
 use crate::widgets::{card, nothing, tile, tile_size};
 
 /// The rules most tables use.
-const STANDARD: &str = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
+pub const STANDARD: &str = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
 
 /// The window that asks how a new character is to be made.
 pub struct Newcomer {

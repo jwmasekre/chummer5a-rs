@@ -24,13 +24,18 @@ fn copy(name: &str, test: &str) -> PathBuf {
 }
 
 fn window(file: Option<&Path>) -> Harness<'static, Option<App>> {
+    window_in(file, None)
+}
+
+fn window_in(file: Option<&Path>, folder: Option<&Path>) -> Harness<'static, Option<App>> {
+    let folder = folder.map(Path::to_path_buf);
     let file = file.map(Path::to_path_buf);
     let mut h = Harness::builder().with_size([1440.0, 2400.0]).build_state(
         move |ctx, app: &mut Option<App>| match app {
             Some(app) => app.ui(ctx),
             // Fonts work from the next frame on, so nothing is drawn yet.
             None => {
-                let prefs = Prefs { motion: false, folder: None, ..Prefs::default() };
+                let prefs = Prefs { motion: false, folder: folder.clone(), ..Prefs::default() };
                 let mut new = App::new(ctx, prefs, false);
                 if let Some(f) = &file {
                     new.open_file(f);
@@ -594,4 +599,84 @@ fn a_drone_is_bought_and_armed() {
     h.run_steps(3);
     let o = app(&mut h).open.as_ref().unwrap();
     assert_eq!(o.ch.items("vehicles", "vehicle").last().unwrap().int("physicalcmfilled"), 2);
+}
+
+/// A copy of the rules is changed, saved, and used by a new character and by
+/// an old one.
+#[test]
+fn rules_of_ones_own() {
+    let dir = std::env::temp_dir().join(format!("chummer-rs-{}-rules", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(fixtures().join("Munin_Career.chum5"), dir.join("Munin.chum5")).unwrap();
+    let mut h = window_in(None, Some(&dir));
+    click(&mut h, "Rules");
+    // Chummer's own cannot be changed.
+    click(&mut h, "House rules");
+    click(&mut h, "Armor does not encumber");
+    assert!(!app(&mut h).rules_ui.unsaved());
+    click(&mut h, "Make my own copy");
+    assert!(dir.join("settings/Standard (mine).xml").is_file());
+    click(&mut h, "Armor does not encumber");
+    assert!(app(&mut h).rules_ui.unsaved());
+    click(&mut h, "Discard changes");
+    assert!(!app(&mut h).rules_ui.unsaved());
+    click(&mut h, "Armor does not encumber");
+    click(&mut h, "Books");
+    click(&mut h, "Run Faster (RF)");
+    click(&mut h, "Custom data");
+    click(&mut h, "Add Remove Automatics as a Skill");
+    click(&mut h, "Save rules");
+    assert!(!app(&mut h).rules_ui.unsaved());
+
+    click(&mut h, "Roster");
+    click(&mut h, "New runner");
+    click(&mut h, "Standard (mine)");
+    click(&mut h, "Begin");
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert!(o.settings.no_armor_encumbrance && o.warnings.is_empty());
+    assert!(o.sheet.skills.iter().all(|s| s.name != "Automatics"));
+    let books = o.settings.books.clone().unwrap();
+    assert_eq!(books.into_iter().collect::<Vec<_>>(), ["RF", "SR5"]);
+
+    app(&mut h).open_file(&dir.join("Munin.chum5"));
+    h.run_steps(2);
+    let had = app(&mut h).open.as_ref().unwrap().warnings.clone();
+    assert!(had.iter().any(|w| w.contains("ShadowNET Rules")), "{had:?}");
+    click(&mut h, "Rules");
+    click(&mut h, "Use for Munin");
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert!(o.settings.no_armor_encumbrance && o.changed && o.warnings.is_empty());
+    assert_eq!(o.ch.root.text("settings"), "Standard (mine).xml");
+    click(&mut h, "Save");
+
+    // The next time everything is still there.
+    let mut h = window_in(Some(&dir.join("Munin.chum5")), Some(&dir));
+    assert_eq!(app(&mut h).open.as_ref().unwrap().settings.name, "Standard (mine)");
+    click(&mut h, "Rules");
+    click(&mut h, "Standard (mine)");
+    click(&mut h, "Delete…");
+    click(&mut h, "Yes, delete");
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert!(o.warnings.iter().any(|w| w.contains("rules this copy does not have")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every page of every set of rules can be drawn, and looking changes nothing.
+#[test]
+fn all_rules_can_be_looked_at() {
+    use crate::rules::Part;
+    let mut h = window(None);
+    app(&mut h).page = Page::Rules;
+    let ids: Vec<String> =
+        chummer_core::create::presets(app(&mut h).library.base()).map(|r| r.text("id").to_string()).collect();
+    assert!(ids.len() > 30);
+    for id in ids {
+        app(&mut h).rules_ui.show_rules(&id);
+        for part in [Part::Making, Part::House, Part::Karma, Part::Books, Part::Custom] {
+            app(&mut h).rules_ui.part = part;
+            h.run_steps(1);
+        }
+        assert!(!app(&mut h).rules_ui.unsaved(), "{id}");
+    }
 }

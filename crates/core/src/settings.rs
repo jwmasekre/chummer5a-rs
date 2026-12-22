@@ -1,6 +1,6 @@
 //! The options of a game (Chummer's "character settings").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 
@@ -234,6 +234,12 @@ pub struct Settings {
     /// initiation, in percent; and of submersion.
     pub initiation_discounts: [i32; 3],
     pub submersion_discounts: [i32; 3],
+    /// Items cannot hold more than they have room for.
+    pub enforce_capacity: bool,
+    /// Karma raises attributes first and points are put on top.
+    pub karma_before_points: bool,
+    /// The books in play. `None` for old characters, which do not say.
+    pub books: Option<BTreeSet<String>>,
     pub creation: Creation,
 }
 
@@ -286,6 +292,9 @@ impl Default for Settings {
             better_improved_ability: false,
             initiation_discounts: [10, 10, 10],
             submersion_discounts: [10, 20, 10],
+            enforce_capacity: true,
+            karma_before_points: false,
+            books: None,
             creation: Creation::default(),
         }
     }
@@ -303,6 +312,18 @@ impl Settings {
     /// A karma cost by its name in the settings file.
     pub fn karma(&self, name: &str) -> i32 {
         self.karma.get(name).copied().unwrap_or(0)
+    }
+
+    /// Whether something in the game data comes from a book that is in play.
+    pub fn has_book_of(&self, e: &Element) -> bool {
+        let source = e.text("source").trim();
+        let Some(books) = &self.books else { return true };
+        source.is_empty() || e.child("ignoresourcedisabled").is_some() || books.contains(source)
+    }
+
+    /// Whether to show something from the game data to choose at all.
+    pub fn offers(&self, e: &Element) -> bool {
+        e.child("hide").is_none() && self.has_book_of(e)
     }
 
     /// Reads a `<setting>` element. What it leaves out keeps the standard value.
@@ -393,7 +414,38 @@ impl Settings {
             better_improved_ability: flag("increasedimprovedabilitymodifier", false),
             initiation_discounts: d.initiation_discounts,
             submersion_discounts: d.submersion_discounts,
+            enforce_capacity: flag("enforcecapacity", d.enforce_capacity),
+            karma_before_points: flag("reverseattributepriorityorder", d.karma_before_points),
+            books: e.child("books").map(|b| b.named("book").map(|b| b.own_text().trim().into()).collect()),
             creation: Creation::from_element(e),
         }
+    }
+}
+
+/// The custom data packs some rules name, in the order they are applied, and
+/// whether each is switched on.
+pub fn packs(setting: &Element) -> Vec<(String, bool)> {
+    let all = setting.child("customdatadirectorynames").into_iter().flat_map(Element::children);
+    let mut all: Vec<(i32, String, bool)> = all
+        .map(|p| match p.child("directoryname") {
+            Some(n) => (p.int("order"), n.own_text().to_string(), p.flag("enabled")),
+            // As old versions wrote it.
+            None => (0, p.own_text().to_string(), true),
+        })
+        .filter(|p| !p.1.is_empty())
+        .collect();
+    all.sort_by_key(|p| p.0);
+    all.into_iter().map(|(_, name, on)| (name, on)).collect()
+}
+
+pub fn set_packs(setting: &mut Element, packs: &[(String, bool)]) {
+    let list = setting.child_or_add("customdatadirectorynames");
+    list.nodes.clear();
+    for (i, (name, on)) in packs.iter().enumerate() {
+        let mut e = Element::new("customdatadirectoryname");
+        e.set("directoryname", name);
+        e.set("order", i);
+        e.set("enabled", if *on { "True" } else { "False" });
+        list.push(e);
     }
 }

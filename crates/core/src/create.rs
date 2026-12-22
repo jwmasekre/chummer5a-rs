@@ -136,6 +136,17 @@ pub fn presets(catalog: &Catalog) -> impl Iterator<Item = &Element> {
     catalog.list("settings", "settings")
 }
 
+/// Notes in a character which rules it follows.
+pub fn follow(ch: &mut Character, preset: &Element) {
+    ch.root.set("settings", preset.text("id"));
+    // The rules say which custom data there is from now on.
+    ch.root.remove("customdatadirectorynames");
+    let to = ch.root.child_or_add("sources");
+    to.nodes.clear();
+    let books = preset.child("books").into_iter().flat_map(|b| b.named("book"));
+    books.for_each(|b| to.push(Element::with_text("source", b.own_text())));
+}
+
 /// A character of the standard build with nothing chosen yet.
 pub fn new_character(catalog: &Catalog, preset: &str) -> Result<Character, String> {
     let set = catalog.by_id("settings", "settings", preset).ok_or("there are no such rules")?;
@@ -147,7 +158,7 @@ pub fn new_character(catalog: &Catalog, preset: &str) -> Result<Character, Strin
         }
     };
     put(&format!(
-        "createdversion={VERSION} minimumappversion=5.214.1 appversion={VERSION} gameedition=SR5 settings={preset} \
+        "createdversion={VERSION} minimumappversion=5.214.1 appversion={VERSION} gameedition=SR5 settings \
          buildmethod={} sources metatype metatypeid={NO_ID} metatypebp=0 metavariant metavariantid={NO_ID} \
          metatypecategory movement walk run sprint walkalt runalt sprintalt initiativedice=1 prioritymetatype \
          priorityattributes priorityspecial priorityskills priorityresources prioritytalent",
@@ -167,10 +178,6 @@ pub fn new_character(catalog: &Catalog, preset: &str) -> Result<Character, Strin
          martialarts limitmodifiers armors weapons cyberwares qualities lifestyles gears vehicles metamagics arts \
          enhancements critterpowers initiationgrades improvements sustainedobjects drugs mentorspirits expenses \
          gearlocations armorlocations vehiclelocations weaponlocations improvementgroups calendar");
-    let books = set.child("books").into_iter().flat_map(|b| b.named("book"));
-    let to = root.child_or_add("sources");
-    books.for_each(|b| to.push(Element::with_text("source", b.own_text())));
-
     let s = root.child_or_add("newskills");
     s.set("skillptsmax", 0);
     s.set("skillgrpsmax", 0);
@@ -191,7 +198,9 @@ pub fn new_character(catalog: &Catalog, preset: &str) -> Result<Character, Strin
         e.set("name", g.own_text());
         list.push(e);
     }
-    Ok(Character { root })
+    let mut ch = Character { root };
+    follow(&mut ch, set);
+    Ok(ch)
 }
 
 const ATTRIBUTES: [&str; 14] =
@@ -272,6 +281,9 @@ impl<'a> Rules<'a> {
         let mut out = Vec::new();
         let c = &self.settings.creation;
         for m in self.catalog.list("metatypes", "metatypes") {
+            if !self.settings.offers(m) {
+                continue;
+            }
             let shifter = m.text("category") == "Shapeshifter";
             let given = match heritage {
                 None => None,
@@ -293,7 +305,8 @@ impl<'a> Rules<'a> {
                     special: given.map(|g| g.int("value")),
                 });
             }
-            for v in m.child("metavariants").into_iter().flat_map(Element::children) {
+            let variants = m.child("metavariants").into_iter().flat_map(Element::children);
+            for v in variants.filter(|v| self.settings.offers(v)) {
                 let of = given.map(|g| {
                     let all = g.child("metavariants").into_iter().flat_map(Element::children);
                     all.into_iter().find(|x| x.text("name") == v.text("name"))
@@ -324,7 +337,10 @@ impl<'a> Rules<'a> {
         };
         let has_quality = |t: &Element| {
             let all = t.child("qualities").into_iter().flat_map(Element::children);
-            let known = |q: &Element| self.catalog.by_name("qualities", "qualities", q.own_text()).is_some();
+            let known = |q: &Element| {
+                let data = self.catalog.by_name("qualities", "qualities", q.own_text());
+                data.is_some_and(|d| self.settings.has_book_of(d))
+            };
             all.into_iter().all(known)
         };
         let list = list.into_iter().flat_map(|l| l.named("talent"));
@@ -624,7 +640,7 @@ impl<'a> Rules<'a> {
             if about("required") || about("forbidden") {
                 let mut without = ch.clone();
                 self.drop_qualities(&mut without, |q| q.text("guid") == guid);
-                if !self.problems(&without, data, None, "").is_empty() {
+                if !self.unmet(&without, data, None, "").is_empty() {
                     *ch = without;
                 }
             }
@@ -969,7 +985,7 @@ impl<'a> Rules<'a> {
     pub fn modules(&self, stage: &str) -> Vec<Element> {
         let mut out = Vec::new();
         let all = self.catalog.list("lifemodules", "modules");
-        for m in all.filter(|m| m.text("stage") == stage) {
+        for m in all.filter(|m| m.text("stage") == stage && self.settings.offers(m)) {
             let versions: Vec<&Element> =
                 m.child("versions").into_iter().flat_map(Element::children).collect();
             if versions.is_empty() {
