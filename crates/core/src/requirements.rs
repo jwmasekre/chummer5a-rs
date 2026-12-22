@@ -19,6 +19,8 @@ pub struct Asker<'a> {
     pub catalog: &'a Catalog,
     /// The item it goes into, as saved.
     pub into: Option<&'a Element>,
+    /// The vehicle all of this is in.
+    pub around: Option<&'a Element>,
     /// "Left" or "Right" for ware with a side.
     pub side: &'a str,
 }
@@ -76,7 +78,7 @@ fn compare(there: &str, asked: &str, operation: &str) -> bool {
 }
 
 /// Whether an entry of the game data is what a filter describes.
-fn fits(there: Option<&Element>, filter: &Element, any: bool) -> bool {
+pub(crate) fn fits(there: Option<&Element>, filter: &Element, any: bool) -> bool {
     for f in filter.children() {
         let not = f.attr("NOT").is_some();
         let result = match (&*f.name.to_ascii_uppercase(), there) {
@@ -193,6 +195,10 @@ impl Asker<'_> {
                 let data = self.into.map(|i| data_of(self.catalog, i).unwrap_or(i));
                 fits(data, c, false)
             }
+            "vehicledetails" => {
+                let v = self.into.filter(|i| i.name == "vehicle").or(self.around);
+                fits(v, c, false)
+            }
             "accessory" => {
                 let on = self.into.into_iter().flat_map(inside);
                 on.into_iter().any(|a| a.name == "accessory" && is(a, wanted))
@@ -216,7 +222,43 @@ impl Asker<'_> {
             "metamagicart" => any("arts", "art") || any("metamagics", "metamagic"),
             "spell" => any("spells", "spell"),
             "power" => any("powers", "power"),
-            "gear" => any("gears", "gear"),
+            "gear" => {
+                let least = c.attr("minrating").and_then(|n| n.parse().ok()).unwrap_or(0);
+                ch.items("gears", "gear").any(|g| is(g, wanted) && g.int("rating") >= least)
+            }
+            "magenabled" | "resenabled" | "depenabled" => ch.root.flag(&c.name),
+            "critterpower" => any("critterpowers", "critterpower"),
+            "martialart" => any("martialarts", "martialart"),
+            "martialtechnique" => {
+                let all = ch.items("martialarts", "martialart").flat_map(|m| m.child("martialarttechniques"));
+                all.flat_map(Element::children).any(|t| is(t, wanted))
+            }
+            "metatypecategory" => ch.root.text("metatypecategory") == wanted,
+            "spellcategory" | "spelldescriptor" => {
+                let (what, count) = (c.text("name"), c.int("count"));
+                let of = |s: &&Element| match &*c.name {
+                    "spellcategory" => s.text("category") == what,
+                    _ => s.text("descriptors").contains(what),
+                };
+                ch.items("spells", "spell").filter(of).count() as i32 >= count
+            }
+            "skill" => {
+                let sheet = compute(ch, self.settings, self.catalog);
+                let knowledge = c.text("type") == "Knowledge";
+                let (name, spec) = (c.text("name"), c.text("spec"));
+                sheet.skills.iter().any(|s| {
+                    s.knowledge == knowledge
+                        && s.name == name
+                        && s.rating >= c.int("val")
+                        && (spec.is_empty() || s.specializations.iter().any(|x| x.0 == spec))
+                })
+            }
+            "attribute" => {
+                let sheet = compute(ch, self.settings, self.catalog);
+                let there = sheet.attribute(c.text("name")).map_or((0, 0), |a| (a.natural, a.total));
+                there.0 >= c.int("natural") && there.1 >= c.int("total")
+            }
+            "ess" => self.essence(c.attr("grade"), wanted),
             "tradition" => ch.root.child("tradition").is_some_and(|t| is(t, wanted)),
             "metatype" => [ch.root.text("metatype"), ch.root.text("metatypeid")].contains(&wanted),
             "metavariant" => ch.root.text("metavariant") == wanted,
@@ -246,9 +288,56 @@ impl Asker<'_> {
         }
     }
 
+    /// Essence of so much at least; under it if it starts with a minus. With
+    /// grades: what ware of these grades costs together.
+    fn essence(&self, grades: Option<&str>, wanted: &str) -> bool {
+        let under = wanted.strip_prefix('-');
+        let limit = crate::dom::parse_dec(under.unwrap_or(wanted));
+        let there = match grades {
+            Some(all) => {
+                let ours = |w: &&Element| all.split(',').any(|g| w.text("grade").contains(g.trim()));
+                let ware = self.ch.items("cyberwares", "cyberware").filter(ours);
+                ware.map(|w| crate::essence::of_ware(self.ch, self.settings, self.catalog, w)).sum()
+            }
+            None => compute(self.ch, self.settings, self.catalog).essence,
+        };
+        if under.is_some() {
+            there < limit
+        } else {
+            there >= limit
+        }
+    }
+
     fn in_words(&self, c: &Element) -> String {
         let text = c.own_text().trim();
         match &*c.name {
+            "magenabled" => "Magic".into(),
+            "resenabled" => "Resonance".into(),
+            "depenabled" => "Depth".into(),
+            "gameplayoption" => format!("a {text} game"),
+            "critterpower" => format!("the critter power {text}"),
+            "metatypecategory" => format!("being one of the {text}s"),
+            "skill" => {
+                let spec = c.text("spec");
+                let spec = if spec.is_empty() { String::new() } else { format!(" ({spec})") };
+                format!("{}{spec} {}", c.text("name"), c.text("val"))
+            }
+            "attribute" => format!("{} {}", c.text("name"), c.int("natural").max(c.int("total"))),
+            "spellcategory" => format!("{} {} spells", c.text("count"), c.text("name")),
+            "spelldescriptor" => format!("{} {} spells", c.text("count"), c.text("name")),
+            "gear" => match c.attr("minrating") {
+                Some(r) => format!("{text} {r}"),
+                None => text.to_string(),
+            },
+            "ess" => {
+                let of = c.attr("grade").map_or("Essence".into(), |g| {
+                    format!("ware of the grades {} for an Essence of", g.replace(',', ", "))
+                });
+                match text.strip_prefix('-') {
+                    Some(n) => format!("{of} under {n}"),
+                    None => format!("{of} {n} or more", n = text),
+                }
+            }
             "group" => list(c.children().map(|c| self.in_words(c)).collect(), "and"),
             "grouponeof" => list(c.children().map(|c| self.in_words(c)).collect(), "or"),
             "weapondetails" => match c.child("id") {
@@ -259,7 +348,7 @@ impl Asker<'_> {
                     .to_string(),
                 None => filter_in_words(c, false),
             },
-            "geardetails" | "parentdetails" => filter_in_words(c, false),
+            "geardetails" | "parentdetails" | "vehicledetails" => filter_in_words(c, false),
             "cyberwarecontains" | "biowarecontains" => format!("ware called \u{201c}{text}\u{201d}"),
             "tradition" => format!("the {text} tradition"),
             "metatype" | "metavariant" => format!("being an {text}").replace("an Tr", "a Tr"),
@@ -296,6 +385,36 @@ impl Asker<'_> {
         Some(value.map_or(1, round_away))
     }
 
+    /// Qualities and the like can be had once, or as often as they say.
+    fn enough_of(&self, data: &Element) -> Option<String> {
+        let (section, item) = match &*data.name {
+            "quality" => ("qualities", "quality"),
+            "metamagic" | "echo" => ("metamagics", "metamagic"),
+            "art" => ("arts", "art"),
+            _ => return None,
+        };
+        let limit = self.limit(data)?;
+        let name = data.text("name");
+        let also: Vec<&str> = data
+            .child("includeinlimit")
+            .into_iter()
+            .flat_map(Element::children)
+            .map(Element::own_text)
+            .collect();
+        let ours = |e: &&Element| {
+            let own = e.text("name");
+            is(e, data.text("id"))
+                || own == name
+                || own.strip_prefix(name).is_some_and(|r| r.starts_with(" (") && item != "quality")
+                || also.contains(&own)
+        };
+        let there = self.ch.items(section, item).filter(ours).count() as i32;
+        (there >= limit).then(|| match there {
+            1 => format!("{name} is there already"),
+            n => format!("There are {n} levels of {name} already"),
+        })
+    }
+
     /// Why this may not be had: empty if it may.
     pub fn problems(&self, data: &Element) -> Vec<String> {
         let mut out = Vec::new();
@@ -325,8 +444,16 @@ impl Asker<'_> {
                 }
             }
         }
+        if data.child("optionaldrone").is_some() && !self.settings.vehicles.drone_mods {
+            out.push("Needs the drone modification rules of Rigger 5.0, which this game does not use".into());
+        }
+        // The parts of a weapon mount are chosen to go together.
+        let asks = |c: &&Element| c.name != "weaponmountdetails";
+        if let Some(p) = self.enough_of(data) {
+            out.push(p);
+        }
         for f in data.named("forbidden") {
-            for group in f.children() {
+            for group in f.children().filter(asks) {
                 let found: Vec<&Element> = match &*group.name {
                     "oneof" => group.children().filter(|c| self.met(c)).collect(),
                     "allof" => group.children().filter(|_| group.children().all(|c| self.met(c))).collect(),
@@ -348,7 +475,7 @@ impl Asker<'_> {
             }
         }
         for r in data.named("required") {
-            for group in r.children() {
+            for group in r.children().filter(asks) {
                 let words = |last: &str, all: Vec<&Element>| {
                     list(all.into_iter().map(|c| self.in_words(c)).collect(), last)
                 };

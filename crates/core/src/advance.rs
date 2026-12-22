@@ -24,7 +24,7 @@ pub enum Advance {
     ComplexForm(String, String),
 }
 
-const EMPTY_GUID: &str = "00000000-0000-0000-0000-000000000000";
+pub(crate) const EMPTY_GUID: &str = "00000000-0000-0000-0000-000000000000";
 
 fn skills(ch: &mut Character) -> impl Iterator<Item = &mut Element> {
     let lists = ch.root.child_mut("newskills").into_iter().flat_map(Element::children_mut);
@@ -189,6 +189,8 @@ impl Rules<'_> {
                 format!("this costs {cost} karma, and there are {}", ch.balance(Currency::Karma))
             })?;
         }
+        // Magic is the limit of adept powers.
+        self.keep_powers(ch, &mut new, &mut Vec::new());
         *ch = new;
         Ok(cost)
     }
@@ -254,14 +256,14 @@ fn copy(e: &mut Element, data: &Element, fields: &str) {
     }
 }
 
-fn new_item(name: &str, data: &Element) -> Element {
+pub(crate) fn new_item(name: &str, data: &Element) -> Element {
     let mut e = Element::new(name);
     e.set("sourceid", data.text("id"));
     e.set("guid", uuid::Uuid::new_v4());
     e
 }
 
-fn spell(data: &Element, extra: &str) -> Element {
+pub(crate) fn spell(data: &Element, extra: &str) -> Element {
     let mut e = new_item("spell", data);
     copy(&mut e, data, "name");
     e.set("descriptors", data.text("descriptor"));

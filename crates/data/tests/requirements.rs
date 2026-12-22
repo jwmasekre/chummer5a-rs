@@ -18,9 +18,14 @@ fn characters_may_have_what_they_have() {
     common::each(|file, ch, _, settings, catalog| {
         let rules = Rules::new(settings, catalog);
         let mut items = Vec::new();
-        for (section, item) in
-            [("gears", "gear"), ("armors", "armor"), ("weapons", "weapon"), ("cyberwares", "cyberware")]
-        {
+        let sections = [
+            ("gears", "gear"),
+            ("armors", "armor"),
+            ("weapons", "weapon"),
+            ("cyberwares", "cyberware"),
+            ("vehicles", "vehicle"),
+        ];
+        for (section, item) in sections {
             ch.items(section, item).for_each(|e| all(e, &mut items));
         }
         for e in items {
@@ -54,11 +59,39 @@ fn characters_may_have_what_they_have() {
                 }
             }
         }
+        for (section, item, doc, list) in [
+            ("qualities", "quality", "qualities", "qualities"),
+            ("powers", "power", "powers", "powers"),
+            ("metamagics", "metamagic", "metamagic", "metamagics"),
+            ("metamagics", "metamagic", "echoes", "echoes"),
+        ] {
+            for e in ch.items(section, item) {
+                let Some(data) = catalog.by_name(doc, list, e.text("name")) else { continue };
+                if section == "qualities" && e.text("qualitysource") != "Selected" {
+                    continue;
+                }
+                let mut before = ch.clone();
+                let guid = e.text("guid");
+                let l = before.root.child_mut(section).unwrap();
+                l.nodes.retain(|n| !matches!(n, Node::Element(x) if x.text("guid") == guid));
+                checked += 1;
+                let p = rules.problems(&before, data, None, "");
+                if !p.is_empty() {
+                    odd.push(format!("{file}: {}: {}", e.text("name"), p.join(". ")));
+                }
+            }
+        }
     });
     odd.sort();
     assert!(checked > 900, "{checked}");
     // Its pistol has the trigger removed but no smartgun to fire it with. The
     // book does ask for one, so this is right.
+    // The games of these two use the drone rules, but the files do not say so.
+    odd.retain(|o| {
+        !(o.contains("the drone modification rules") && (o.starts_with("Se") || o.starts_with("Mi")))
+    });
     odd.retain(|o| !o.starts_with("BLUE: Trigger Removal: Needs Smartgun System, Internal"));
+    // An adept, and this quality is for magicians.
+    odd.retain(|o| !(o.starts_with("Soma") && o.contains("Witness My Hate")));
     assert!(odd.is_empty(), "{} of {checked}:\n{}", odd.len(), odd.join("\n"));
 }

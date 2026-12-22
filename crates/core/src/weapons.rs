@@ -12,6 +12,7 @@ use crate::expr;
 use crate::items::{self, inside, Kind};
 use crate::num::round_away;
 use crate::shop::Rules;
+use crate::vehicles::{self, Numbers, VehicleRules};
 
 /// Something about a weapon as the table shows it, and how it came about.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +44,10 @@ pub struct Weapon {
     pub skill: String,
     /// The weapon it is mounted under, if it is.
     pub part_of: String,
+    /// The vehicle it is on, by the name its owner gave it, or "".
+    pub vehicle: String,
+    /// What the vehicle itself rolls to fire it.
+    pub pilot_pool: Option<Stat>,
     pub equipped: bool,
     pub melee: bool,
     /// `None` if the character cannot use it at all.
@@ -91,6 +96,8 @@ struct Case<'a> {
     limit: i32,
     /// Agility and Strength of the cyberlimb it is built into.
     limb: Option<(i32, i32)>,
+    /// The vehicle it is on.
+    vehicle: Option<(&'a Element, Numbers)>,
     accessories: Vec<&'a Element>,
     changes: Vec<Change<'a>>,
     smart: bool,
@@ -211,11 +218,32 @@ fn clip(weapon: &Element) -> Option<(&str, i32)> {
     Some((weapon.text(&format!("ammoloaded{old}")), shots)).filter(|c| c.1 > 0 && !c.0.is_empty())
 }
 
+/// A weapon, or something weapons are mounted on.
+fn holds_guns(e: &Element) -> bool {
+    matches!(&*e.name, "weapon" | "weaponmount" | "mod" | "cyberware")
+}
+
 fn by_guid<'a>(ch: &'a Character, guid: &str) -> Option<&'a Element> {
     if matches!(guid, "" | NO_ID) {
         return None;
     }
     items::chain(ch, &items::find(ch, guid)?).last().copied()
+}
+
+/// The gear a weapon is loaded from: that in its vehicle, or its owner's.
+fn supply<'a>(ch: &'a Character, weapon: &str) -> Option<&'a Element> {
+    let path = items::find(ch, weapon)?;
+    let top = items::chain(ch, &path)[0];
+    if top.name == "vehicle" { top } else { &ch.root }.child("gears")
+}
+
+fn supply_mut<'a>(ch: &'a mut Character, weapon: &str) -> &'a mut Element {
+    let path = items::find(ch, weapon).filter(|p| items::chain(ch, p)[0].name == "vehicle");
+    let owner = match path {
+        Some(p) => items::at_mut(ch, &p[..2]).expect("just found"),
+        None => &mut ch.root,
+    };
+    owner.child_or_add("gears")
 }
 
 /// The guids of everything that is in the clip of a weapon.
@@ -225,10 +253,11 @@ pub(crate) fn in_clips(ch: &Character) -> Vec<String> {
             w.child("clips").into_iter().flat_map(|l| l.named("clip")).map(|c| c.text("id").to_string()),
         );
         out.extend(clip(w).map(|c| c.0.to_string()));
-        inside(w).filter(|c| c.name == "weapon").for_each(|c| walk(c, out));
+        inside(w).filter(|c| holds_guns(c)).for_each(|c| walk(c, out));
     }
     let mut out = Vec::new();
     ch.items("weapons", "weapon").for_each(|w| walk(w, &mut out));
+    ch.items("vehicles", "vehicle").for_each(|v| walk(v, &mut out));
     out.retain(|g| !matches!(&**g, "" | NO_ID));
     out
 }
@@ -239,22 +268,49 @@ impl Engine<'_> {
             eng: &Engine,
             e: &Element,
             up: Option<&Element>,
+            on: Option<(&Element, Numbers)>,
             s: &[Skill],
             limit: i32,
             out: &mut Vec<Weapon>,
         ) {
-            out.push(eng.weapon(e, up, s, limit));
+            out.push(eng.weapon(e, up, on, s, limit));
             let under = e.child("underbarrel").into_iter().flat_map(|l| l.named("weapon"));
-            under.for_each(|u| add(eng, u, Some(e), s, limit, out));
+            under.for_each(|u| add(eng, u, Some(e), on, s, limit, out));
         }
         let mut out = Vec::new();
-        self.ch.items("weapons", "weapon").for_each(|e| add(self, e, None, skills, limit, &mut out));
+        self.ch.items("weapons", "weapon").for_each(|e| add(self, e, None, None, skills, limit, &mut out));
+        for v in self.ch.items("vehicles", "vehicle") {
+            fn guns<'e>(e: &'e Element, out: &mut Vec<&'e Element>) {
+                for c in inside(e).filter(|c| holds_guns(c)) {
+                    match &*c.name {
+                        "weapon" => out.push(c),
+                        _ => guns(c, out),
+                    }
+                }
+            }
+            let mut all = Vec::new();
+            guns(v, &mut all);
+            let rules = VehicleRules { no_limits: self.ch.root.flag("ignorerules"), ..self.set.vehicles };
+            let on = Some((v, vehicles::numbers(v, rules, "")));
+            all.into_iter().for_each(|e| add(self, e, None, on, skills, limit, &mut out));
+        }
         out
     }
 
-    fn weapon(&self, e: &Element, up: Option<&Element>, skills: &[Skill], limit: i32) -> Weapon {
+    fn weapon(
+        &self,
+        e: &Element,
+        up: Option<&Element>,
+        on: Option<(&Element, Numbers)>,
+        skills: &[Skill],
+        limit: i32,
+    ) -> Weapon {
         let category = e.text("category");
-        let (skill, key) = find_skill(e, skills);
+        let (skill, key) = match on {
+            // Whoever fires it uses Gunnery.
+            Some(_) => (skills.iter().find(|s| !s.knowledge && s.name == "Gunnery"), "Gunnery".to_string()),
+            None => find_skill(e, skills),
+        };
         let accessories: Vec<&Element> = accessories(e).collect();
         let loaded = clip(e).map(|(guid, shots)| (by_guid(self.ch, guid), guid, shots));
         // A pile can be smaller than its clip claims if it was changed elsewhere.
@@ -293,7 +349,8 @@ impl Engine<'_> {
             skill,
             throwing: category == "Throwing Weapons" || key == "Throwing Weapons",
             key,
-            limit,
+            limit: on.map_or(limit, |(_, n)| n.handling.0),
+            vehicle: on,
             limb: self.limb_of(e),
             accessories,
             changes,
@@ -310,6 +367,14 @@ impl Engine<'_> {
                 .unwrap_or("")
                 .to_string(),
             category: category.to_string(),
+            vehicle: on.map_or(String::new(), |(v, _)| {
+                [v.text("vehiclename"), v.text("name")]
+                    .into_iter()
+                    .find(|n| !n.is_empty())
+                    .unwrap_or("")
+                    .into()
+            }),
+            pilot_pool: self.pilot_pool(&case),
             part_of: up.map_or("", |u| u.text("name")).to_string(),
             equipped: e.text("equipped") != "False",
             melee,
@@ -374,6 +439,8 @@ impl Engine<'_> {
             Some(match n {
                 "Rating" => rating,
                 "Physical" => c.limit,
+                "STR" if c.vehicle.is_some() => c.vehicle?.1.body,
+                "AGI" if c.vehicle.is_some() => c.vehicle?.1.pilot,
                 "STR" => {
                     c.limb.map_or(self.total("STR"), |l| l.1)
                         + if c.throwing { self.value("ThrowSTR", "") } else { 0 }
@@ -457,13 +524,18 @@ impl Engine<'_> {
             };
             parts.push(("The limb it is in".into(), limb));
         }
-        if !c.key.contains('(') {
+        if c.vehicle.is_some() {
+            let category = c.e.text("category");
+            let all = self.cat.list("weapons", "categories").find(|x| x.own_text() == category);
+            let spec = all.and_then(|x| x.attr("gunneryspec")).unwrap_or("None");
+            parts.extend(skill.specializations.iter().find(|s| s.0 == spec).cloned());
+        } else if !c.key.contains('(') {
             let e = c.e;
             let names = [e.text("name"), e.text("category"), e.text("spec"), e.text("spec2")];
             let own = |n: &&str| skill.specializations.iter().find(|s| !n.is_empty() && s.0 == *n);
             parts.extend(names.iter().find_map(own).cloned());
         }
-        if c.smart {
+        if c.smart && c.vehicle.is_none_or(|(v, _)| !vehicle_has(v, |g| g.text("name") == "Smartsoft")) {
             parts.extend(self.smartlink());
             parts.extend(self.added(c, "smartlinkpool"));
         }
@@ -471,6 +543,44 @@ impl Engine<'_> {
         parts.extend(self.parts("WeaponSpecificDice", c.e.text("guid"), By::Value));
         parts.extend(self.added(c, "pool"));
         parts.extend(self.added(c, "dicepool"));
+        parts.retain(|p| p.1 != 0);
+        Some(Stat::sum(parts))
+    }
+
+    /// What a vehicle rolls that fires on its own: Pilot and the autosoft
+    /// for this weapon.
+    fn pilot_pool(&self, c: &Case) -> Option<Stat> {
+        let (v, n) = c.vehicle?;
+        let melee = c.e.text("type") == "Melee" && self.set.vehicles.rigger5;
+        let soft = if melee { "[Weapon] Melee Autosoft" } else { "[Weapon] Targeting Autosoft" };
+        let names = [c.e.text("name"), c.e.text("weaponname")];
+        let mut rating = None;
+        let mut fits = |g: &Element| {
+            let ours =
+                g.text("name") == soft && !g.text("extra").is_empty() && names.contains(&g.text("extra"));
+            rating = rating.max(ours.then(|| g.int("rating")));
+            ours
+        };
+        // Those of a rigger command console count for all its drones.
+        let active = self.ch.items("gears", "gear").find(|g| g.flag("active"));
+        if active.is_some_and(|g| g.text("category") == "Rigger Command Consoles") {
+            self.ch.items("gears", "gear").for_each(|g| any_gear(g, &mut |g| fits(g)));
+        }
+        list_gears(v).for_each(|g| any_gear(g, &mut |g| fits(g)));
+        let mut parts = vec![("Pilot".to_string(), n.pilot)];
+        parts.push(match rating {
+            Some(r) => (soft.to_string(), r),
+            None => (format!("No {soft} for it"), -1),
+        });
+        if c.smart {
+            let has = |name: &'static str| vehicle_has(v, move |g| g.text("name") == name);
+            let linked =
+                |g: &Element| g.text("name") == "Camera" && inside(g).any(|s| s.text("name") == "Smartlink");
+            if if self.set.vehicles.rigger5 { has("Smartsoft") } else { vehicle_has(v, linked) } {
+                parts.push(("Smartgun".into(), 1));
+            }
+        }
+        parts.extend(self.added(c, "pool"));
         parts.retain(|p| p.1 != 0);
         Some(Stat::sum(parts))
     }
@@ -629,7 +739,9 @@ impl Engine<'_> {
         for ((_, deploy), part) in groups {
             if deploy { &mut unfolded } else { &mut fixed }.push(part);
         }
-        let strength = self.number(c, "STR", 0).map_or(0, round_away);
+        // A mount leaves nobody's strength to count.
+        let mounted = c.vehicle.is_some() && !c.e.flag("cyberware");
+        let strength = if mounted { 0 } else { self.number(c, "STR", 0).map_or(0, round_away) };
         fixed.push(("Strength".into(), (strength + 2).div_euclid(3) + 1));
         unfolded.retain(|p| p.1 != 0);
         let (total, mut why) = adds_up(&fixed);
@@ -740,6 +852,24 @@ impl Engine<'_> {
         plus += self.for_name(c, "WeaponRangeModifier").iter().map(|p| p.1).sum::<i32>();
         ["short", "medium", "long", "extreme"].map(|r| (base.map_or(0, |b| b.int(r)) + plus).min(0))
     }
+}
+
+fn list_gears(v: &Element) -> impl Iterator<Item = &Element> {
+    v.child("gears").into_iter().flat_map(|l| l.named("gear"))
+}
+
+/// Calls `f` for a piece of gear and all in it that is in use, until one
+/// answers yes.
+fn any_gear(g: &Element, f: &mut dyn FnMut(&Element) -> bool) {
+    if g.text("equipped") != "False" && !f(g) {
+        inside(g).for_each(|c| any_gear(c, f));
+    }
+}
+
+fn vehicle_has(v: &Element, what: impl Fn(&Element) -> bool) -> bool {
+    let mut found = false;
+    list_gears(v).for_each(|g| any_gear(g, &mut |g| what(g) && (found = true, true).1));
+    found
 }
 
 fn dash() -> Shown {
@@ -871,7 +1001,8 @@ pub fn ammo_for<'a>(ch: &'a Character, cat: &Catalog, weapon: &str) -> Vec<&'a E
         inside(g).for_each(|c| walk(c, fits, out));
     }
     let mut out = Vec::new();
-    ch.items("gears", "gear").for_each(|g| walk(g, &fits, &mut out));
+    let gears = supply(ch, weapon).into_iter().flat_map(|l| l.named("gear"));
+    gears.for_each(|g| walk(g, &fits, &mut out));
     out
 }
 
@@ -907,13 +1038,21 @@ pub(crate) fn clear_clips(ch: &mut Character, gone: &[String]) {
             if c.name == "clip" && gone.iter().any(|g| g == c.text("id")) {
                 c.set("count", 0);
                 c.set("id", NO_ID);
-            } else if matches!(&*c.name, "weapon" | "underbarrel" | "clips") {
+            } else if matches!(
+                &*c.name,
+                "weapon" | "weapons" | "underbarrel" | "clips" | "vehicle" | "mods" | "mod"
+            ) || matches!(
+                &*c.name,
+                "weaponmounts" | "weaponmount" | "cyberwares" | "cyberware" | "children"
+            ) {
                 walk(c, gone);
             }
         }
     }
-    if let Some(l) = ch.root.child_mut("weapons") {
-        walk(l, gone);
+    for section in ["weapons", "vehicles"] {
+        if let Some(l) = ch.root.child_mut(section) {
+            walk(l, gone);
+        }
     }
 }
 
@@ -944,8 +1083,10 @@ impl Rules<'_> {
         let Some(ammo) = by_guid(ch, &id).cloned() else {
             return Ok(String::new());
         };
-        let loose = ch.items("gears", "gear").any(|g| g.text("guid") == id);
-        let Some(pile) = crate::shop::same(ch, &ammo).filter(|p| loose && *p != id) else {
+        let gears = supply(ch, weapon);
+        let loose = gears.is_some_and(|l| l.named("gear").any(|g| g.text("guid") == id));
+        let pile = gears.and_then(|l| crate::shop::same_in(ch, l, &ammo));
+        let Some(pile) = pile.filter(|p| loose && *p != id) else {
             return Ok(id);
         };
         let path = items::find(ch, &pile).expect("just found");
@@ -979,7 +1120,7 @@ impl Rules<'_> {
         let back = self.unload(&mut new, weapon)?;
         let ammo = if ammo == old { back } else { ammo.to_string() };
         let path = items::find(&new, &ammo).ok_or("the ammunition is gone")?;
-        let loose = items::chain(&new, &path).len() == 1;
+        let loose = supply(&new, weapon).is_some_and(|l| l.named("gear").any(|g| g.text("guid") == ammo));
         let pile = items::at_mut(&mut new, &path).expect("just found");
         let there = pile.dec("qty");
         let take = Decimal::from(shots).min(there.floor());
@@ -999,7 +1140,7 @@ impl Rules<'_> {
                 items::at_mut(&mut new, way).expect("just found").nodes.remove(*last);
             }
             let id = part.text("guid").to_string();
-            new.root.child_or_add("gears").push(part);
+            supply_mut(&mut new, weapon).push(part);
             id
         };
         let shots = round_away(take);

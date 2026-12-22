@@ -547,6 +547,7 @@ impl Market {
             kind,
             data,
             make: Make {
+                options: &[],
                 rating: self.rating,
                 qty: if kind == Kind::Gear { self.qty.into() } else { Decimal::ONE },
                 grade: &grade,

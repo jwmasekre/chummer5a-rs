@@ -59,7 +59,7 @@ pub struct Source<'a> {
     /// What players call it.
     pub label: &'a str,
     pub rating: i32,
-    /// What the player chose, if the bonus asks.
+    /// What the player chose, if the bonus asks: one line for each question.
     pub choice: &'a str,
 }
 
@@ -72,6 +72,13 @@ pub struct Made {
     pub chosen: String,
     /// Effects that are not applied, and why.
     pub missing: Vec<String>,
+    /// Things that exist because of the bonus, and the character's list they
+    /// go into.
+    pub objects: Vec<(&'static str, Element)>,
+    /// What the character now is, such as `magician`.
+    pub flags: Vec<String>,
+    /// Numbers of the character that go up.
+    pub adds: Vec<(&'static str, Decimal)>,
 }
 
 impl Made {
@@ -79,6 +86,17 @@ impl Made {
         self.improvements.extend(other.improvements);
         self.limit_modifiers.extend(other.limit_modifiers);
         self.missing.extend(other.missing);
+        self.objects.extend(other.objects);
+        self.flags.extend(other.flags);
+        self.adds.extend(other.adds);
+    }
+
+    /// Notes what was chosen.
+    pub(crate) fn choose(&mut self, what: &str) {
+        if !self.chosen.is_empty() && !what.is_empty() {
+            self.chosen += ", ";
+        }
+        self.chosen += what;
     }
 
     /// Hands everything over to the character.
@@ -89,6 +107,17 @@ impl Made {
             }
             let list = ch.root.child_or_add(list);
             items.into_iter().for_each(|e| list.push(e));
+        }
+        for (list, e) in self.objects {
+            let to = list.split('/').fold(&mut ch.root, |at, l| at.child_or_add(l));
+            to.push(e);
+        }
+        for f in self.flags {
+            ch.root.set(&f, "True");
+        }
+        for (name, by) in self.adds {
+            let now = ch.root.dec(name) + by;
+            ch.root.set(name, now.normalize());
         }
     }
 }
@@ -102,25 +131,74 @@ pub struct Choice {
     pub free: bool,
 }
 
+/// The player's answers, and the questions in the order they come up. Later
+/// ones can depend on earlier answers: a mentor spirit has choices of its own.
+#[derive(Default)]
+pub struct Answers<'a> {
+    given: Vec<&'a str>,
+    pub asked: Vec<Choice>,
+    /// Set by the game data, not by the player.
+    pub(crate) fixed: bool,
+}
+
+impl<'a> Answers<'a> {
+    /// One answer to a line.
+    pub fn new(text: &'a str) -> Self {
+        Answers { given: text.split('\n').collect(), ..Answers::default() }
+    }
+
+    /// An answer the game data gives.
+    pub(crate) fn fixed(text: &'a str) -> Self {
+        Answers { fixed: true, ..Answers::new(text) }
+    }
+
+    /// The first answer, for things that take one without asking.
+    pub(crate) fn first(&self) -> &'a str {
+        self.given.first().copied().unwrap_or("")
+    }
+
+    pub(crate) fn ask(
+        &mut self,
+        what: &str,
+        label: &str,
+        mut options: Vec<String>,
+        free: bool,
+    ) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        options.retain(|o| !o.is_empty() && seen.insert(o.clone()));
+        let free = free || options.is_empty();
+        self.repeat(Choice { question: format!("{what} for {label}"), options, free })
+    }
+
+    /// Passes a question of something else on.
+    pub(crate) fn repeat(&mut self, q: Choice) -> Option<String> {
+        let answer = self.given.get(self.asked.len()).filter(|a| !a.trim().is_empty());
+        self.asked.push(q);
+        answer.map(|a| a.to_string())
+    }
+}
+
 /// An improvement to be written; see [`Improvement`](crate::improvement).
 #[derive(Default)]
-struct New<'a> {
-    improved: &'a str,
-    kind: &'a str,
-    unique: &'a str,
-    value: Decimal,
-    min: i32,
-    max: i32,
-    augmented: Decimal,
-    augmented_max: i32,
-    exclude: &'a str,
-    condition: &'a str,
-    add_to_rating: bool,
-    target: &'a str,
+pub(crate) struct New<'a> {
+    pub improved: &'a str,
+    pub kind: &'a str,
+    pub unique: &'a str,
+    pub value: Decimal,
+    pub min: i32,
+    pub max: i32,
+    pub augmented: Decimal,
+    pub augmented_max: i32,
+    pub exclude: &'a str,
+    pub condition: &'a str,
+    pub add_to_rating: bool,
+    pub target: &'a str,
+    /// 1 if not given.
+    pub rating: Option<i32>,
 }
 
 /// Fields in the order Chummer writes them.
-fn improvement(from: &Source, n: New) -> Element {
+pub(crate) fn improvement(from: &Source, n: New) -> Element {
     let mut e = Element::new("improvement");
     if !n.unique.is_empty() {
         e.set("unique", n.unique);
@@ -134,7 +212,7 @@ fn improvement(from: &Source, n: New) -> Element {
     e.set("augmax", n.augmented_max);
     e.set("val", n.value);
     // Limit modifiers have no rating.
-    e.set("rating", if n.kind == "LimitModifier" { 0 } else { 1 });
+    e.set("rating", n.rating.unwrap_or((n.kind != "LimitModifier") as i32));
     e.set("exclude", n.exclude);
     e.set("condition", n.condition);
     e.set("improvementttype", n.kind);
@@ -205,24 +283,31 @@ const ASKED: [(&str, &str); 6] = [
 ];
 
 pub fn create(ctx: Context, bonus: &Element, from: &Source) -> Made {
+    create_with(ctx, bonus, from, &mut Answers::new(from.choice))
+}
+
+/// The same, with answers that other bonuses share.
+pub(crate) fn create_with(ctx: Context, bonus: &Element, from: &Source, answers: &mut Answers) -> Made {
     let mut made = Made::default();
     let unique = bonus.attr("unique").unwrap_or("");
-    if asks(bonus) {
-        made.chosen = from.choice.to_string();
-    }
     for node in bonus.children() {
-        one(ctx, node, from, unique, &mut made);
+        if crate::grants::grant(ctx, node, from, unique, &mut made, answers) {
+            continue;
+        }
+        let choice = question(ctx, node)
+            .and_then(|(what, options, free)| answers.ask(what, from.label, options, free))
+            .unwrap_or_default();
+        made.choose(&choice);
+        one(ctx, node, &Source { choice: &choice, ..*from }, unique, &mut made);
     }
     made
 }
 
-fn asks(bonus: &Element) -> bool {
-    bonus.children().any(|n| {
-        ASKED.iter().any(|a| a.0 == n.name.to_lowercase())
-            || matches!(n.name.as_str(), "selectskill" | "activesoft" | "weaponspecificdice" | "skillsoft")
-            || (n.name == "hardwires" && n.attr("select").is_none())
-            || (n.name == "weaponskillaccuracy" && n.child("selectskill").is_some())
-    })
+/// Everything a bonus asks, given the answers so far.
+pub fn questions(ctx: Context, bonus: &Element, from: &Source) -> Vec<Choice> {
+    let mut answers = Answers::new(from.choice);
+    create_with(ctx, bonus, from, &mut answers);
+    answers.asked
 }
 
 fn one(ctx: Context, node: &Element, from: &Source, unique: &str, made: &mut Made) {
@@ -521,19 +606,21 @@ fn weapons<'a>(ctx: Context<'a>, node: &Element) -> Vec<&'a Element> {
         .collect()
 }
 
-/// What a bonus asks the player, if anything.
+/// The first thing a bonus asks the player, if anything.
 pub fn choice(ctx: Context, bonus: &Element, label: &str) -> Option<Choice> {
-    let ask = |what: &str, mut options: Vec<String>, free: bool| {
-        let mut seen = std::collections::HashSet::new();
-        options.retain(|o| !o.is_empty() && seen.insert(o.clone()));
-        let free = free || options.is_empty();
-        Some(Choice { question: format!("{what} for {label}"), options, free })
-    };
+    let from = Source { kind: "", name: "", label, rating: 1, choice: "" };
+    questions(ctx, bonus, &from).into_iter().next()
+}
+
+/// What a part of a bonus asks: what for, the options, and whether anything
+/// else will do.
+fn question(ctx: Context, n: &Element) -> Option<(&'static str, Vec<String>, bool)> {
+    let ask = |what: &'static str, options: Vec<String>, free: bool| Some((what, options, free));
     let names = |doc: &str, list: &str, keep: &dyn Fn(&Element) -> bool| -> Vec<String> {
         let all = ctx.catalog.list(doc, list).filter(|e| e.child("hide").is_none() && keep(e));
         all.map(|e| e.text("name").to_string()).collect()
     };
-    bonus.children().find_map(|n| match n.name.as_str() {
+    match n.name.as_str() {
         "selecttext" => match (n.attr("xml"), n.attr("xpath")) {
             (Some(file), Some(path)) => {
                 let doc = ctx.catalog.doc(file.trim_end_matches(".xml"));
@@ -570,7 +657,7 @@ pub fn choice(ctx: Context, bonus: &Element, label: &str) -> Option<Choice> {
         "weaponskillaccuracy" => n.child("selectskill").and_then(|s| ask("Skill", skills(ctx, s), false)),
         "skillsoft" => ask("Knowledge skill", names("skills", "knowledgeskills", &|_| true), true),
         _ => None,
-    })
+    }
 }
 
 fn knowledge(node: &Element) -> bool {
@@ -579,7 +666,7 @@ fn knowledge(node: &Element) -> bool {
         .any(|a| node.attr(a).is_some_and(|v| v.eq_ignore_ascii_case("true")))
 }
 
-fn skills(ctx: Context, node: &Element) -> Vec<String> {
+pub(crate) fn skills(ctx: Context, node: &Element) -> Vec<String> {
     let list = |attr: &str| -> Vec<String> {
         node.attr(attr)
             .unwrap_or("")
@@ -588,7 +675,11 @@ fn skills(ctx: Context, node: &Element) -> Vec<String> {
             .filter(|s| !s.is_empty())
             .collect()
     };
-    let (only, not) = (list("skillcategory"), list("excludecategory"));
+    let (mut only, not) = (list("skillcategory"), list("excludecategory"));
+    if let Some(l) = node.child("skillcategories") {
+        only.extend(l.named("category").map(|c| c.own_text().trim().to_string()));
+    }
+    let least = node.attr("minimumrating").and_then(|n| n.parse().ok()).unwrap_or(0);
     let (names, no_names) = (list("limittoskill"), list("excludeskill"));
     let (groups, no_groups) = (list("skillgroup"), list("excludeskillgroup"));
     let attributes = list("limittoattribute");
@@ -598,7 +689,7 @@ fn skills(ctx: Context, node: &Element) -> Vec<String> {
         .sheet
         .skills
         .iter()
-        .filter(|s| s.knowledge == knowledge(node))
+        .filter(|s| s.knowledge == knowledge(node) && s.rating >= least)
         .filter(|s| ok(&only, &s.category) && !bad(&not, &s.category))
         .filter(|s| ok(&names, &s.name) && !bad(&no_names, &s.name))
         .filter(|s| ok(&groups, &s.group) && !bad(&no_groups, &s.group))

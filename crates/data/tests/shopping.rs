@@ -14,6 +14,7 @@ use chummer_data::*;
 use rust_decimal::Decimal;
 
 const FREE: Make<'static> = Make {
+    options: &[],
     rating: 0,
     qty: Decimal::ONE,
     grade: "Standard",
@@ -118,8 +119,9 @@ fn everything_can_be_bought_and_taken_back() {
     start.root.set("nuyen", 900_000_000);
     table.rules().refresh(&mut start);
     let sheet = compute(&start, &table.settings, &table.catalog);
-    let all: Vec<(Kind, &Element)> = [Kind::Gear, Kind::Armor, Kind::Weapon, Kind::Cyberware, Kind::Bioware]
+    let all: Vec<(Kind, &Element)> = Kind::ALL
         .into_iter()
+        .filter(|k| k.section().is_some())
         .flat_map(|k| table.catalog.list(k.list().0, k.list().1).map(move |d| (k, d)))
         .filter(|(_, d)| d.child("hide").is_none() && d.child("requireparent").is_none())
         .filter(|(_, d)| !d.text("name").starts_with("Essence"))
@@ -508,4 +510,115 @@ fn spells_ask_for_what_the_book_says() {
     assert_eq!(e, "Needs Sacrifice and Blood Magic");
     t.lenient = true;
     t.rules().advance(&mut ch, &boil, DAY).unwrap();
+}
+
+#[test]
+fn drones_carry_and_change() {
+    let mut t = Table::new("Wesson.chum5");
+    t.settings.vehicles.rigger5 = true;
+    let drone = t.buy(Kind::Vehicle, "MCT-Nissan Roto-drone (Medium)", "", FREE);
+    assert_eq!(drone.cost, 5000.into());
+    let of = |t: &Table| {
+        let v = t.item(&drone.guid);
+        chummer_core::vehicles::numbers(v, t.sheet().vehicle_rules, "")
+    };
+    let before = of(&t);
+    // Parts that came with it stay in it.
+    let sensors = t.item(&drone.guid).child("gears").unwrap().child("gear").unwrap();
+    assert_eq!((sensors.text("name"), sensors.int("rating")), ("Sensor Array", before.sensor));
+    let sensors = sensors.text("guid").to_string();
+    t.change(|r, ch| assert!(r.remove(ch, &sensors).is_err()));
+
+    let better = t.buy(Kind::VehicleMod, "Handling Enhancement", &drone.guid, rated(1));
+    assert_eq!(of(&t).handling.0, before.handling.0 + 1);
+    assert!(better.cost > Decimal::ZERO && better.warnings.is_empty(), "{better:?}");
+    t.undo_last();
+    assert_eq!(of(&t), before);
+    let better = t.buy(Kind::VehicleMod, "Sensor Enhancement", &drone.guid, rated(5));
+    assert_eq!((of(&t).sensor, t.item(&sensors).int("rating")), (5, 5));
+    t.change(|r, ch| r.remove(ch, &better.guid).unwrap());
+    assert_eq!(t.item(&sensors).int("rating"), before.sensor);
+
+    // Heavy, in a turret, remote, concealed: 4000 + 5000 + 4000.
+    let options = ["Concealed", "Turret", "Remote"];
+    let mount = t.buy(Kind::WeaponMount, "Heavy", &drone.guid, Make { options: &options, ..FREE });
+    assert_eq!(mount.cost, 13000.into());
+    assert_eq!(chummer_core::vehicles::mount_name(t.item(&mount.guid)), "Heavy (Concealed, Turret, Remote)");
+    assert_eq!(mount.warnings.len(), 1, "ten slots of seven: {:?}", mount.warnings);
+    assert!(t.try_buy(Kind::Weapon, "Combat Knife", &mount.guid, FREE).is_err());
+    let money = t.ch.balance(Currency::Nuyen);
+    let gun = t.buy(Kind::Weapon, "Ares Alpha", &mount.guid, FREE);
+    assert!(t.try_buy(Kind::Weapon, "Ares Alpha", &mount.guid, FREE).is_err(), "one weapon to a mount");
+    let x = t.ch.items("expenses", "expense").last().unwrap();
+    assert_eq!(x.text("reason"), "Purchased Vehicle Weapon Ares Alpha");
+    let soft = Make { rating: 3, choice: "Ares Alpha", ..FREE };
+    let soft = t.buy(Kind::Gear, "[Weapon] Targeting Autosoft", &drone.guid, soft);
+    assert_eq!(t.item(&soft.guid).text("extra"), "Ares Alpha");
+
+    let w = t.weapon(&gun.guid);
+    assert_eq!(w.vehicle, "MCT-Nissan Roto-drone (Medium)");
+    assert_eq!(w.pilot_pool.unwrap().value, of(&t).pilot + 3);
+    // Its rounds are those the drone carries, not those in a pocket.
+    let round = |into| Order {
+        kind: Kind::Gear,
+        data: t.catalog.by_name("gear", "gears", "Ammo: Regular Ammo").unwrap(),
+        make: Make { qty: 50.into(), choice: "Assault Rifles", ..FREE },
+        into,
+        markup: Decimal::ZERO,
+        discount: false,
+        free: false,
+        stack: true,
+    };
+    let mut ch = t.ch.clone();
+    let mine = t.rules().buy(&mut ch, &round(""), DAY).unwrap().guid;
+    let its = t.rules().buy(&mut ch, &round(&drone.guid), DAY).unwrap().guid;
+    assert!(t.rules().load(&mut ch, &gun.guid, &mine, 42).is_err());
+    assert_eq!(t.rules().load(&mut ch, &gun.guid, &its, 42), Ok(42));
+    assert_eq!(t.rules().fire(&mut ch, &gun.guid, 10), Ok(32));
+    let left = t.rules().unload(&mut ch, &gun.guid).unwrap();
+    assert_eq!(left, its);
+    let path = find(&ch, &its).unwrap();
+    let chain = chummer_core::items::chain(&ch, &path);
+    assert_eq!((&*chain[0].name, chain.last().unwrap().dec("qty")), ("vehicle", 40.into()));
+
+    t.undo_last();
+    t.undo_last();
+    assert_eq!(t.ch.balance(Currency::Nuyen), money);
+    t.change(|r, ch| r.remove(ch, &drone.guid).unwrap());
+    assert!(find(&t.ch, &drone.guid).is_none());
+}
+
+/// Every modification fits some vehicle, does what it says it costs, and
+/// leaves nothing behind.
+#[test]
+fn every_vehicle_mod_can_be_bought_and_taken_back() {
+    let mut t = Table::new("Wesson.chum5");
+    t.settings.vehicles.drone_mods = true;
+    t.lenient = true;
+    let car = t.buy(Kind::Vehicle, "Ford Americar (Sedan)", "", FREE).guid;
+    let drone = t.buy(Kind::Vehicle, "MCT-Nissan Roto-drone (Medium)", "", FREE).guid;
+    let start = t.ch.to_xml();
+    for kind in [Kind::VehicleMod, Kind::WeaponMount] {
+        let (doc, list) = kind.list();
+        let names: Vec<(String, bool)> = t
+            .catalog
+            .list(doc, list)
+            .filter(|d| kind == Kind::VehicleMod || d.text("category") == "Size")
+            .map(|d| (d.text("name").to_string(), d.child("optionaldrone").is_some()))
+            .collect();
+        for (name, for_drones) in names {
+            let into = if for_drones { &drone } else { &car };
+            let make = Make { rating: 1, choice: "x", price: Some(100.into()), ..FREE };
+            let r = t.buy(kind, &name, into, make);
+            assert!(r.missing.iter().all(|m| !m.contains("not in the game data")), "{name}: {:?}", r.missing);
+            if r.cost.is_zero() {
+                t.change(|r2, ch| r2.remove(ch, &r.guid).unwrap());
+            } else {
+                t.undo_last();
+            }
+            let now = t.ch.to_xml();
+            let other = now.lines().zip(start.lines()).find(|(a, b)| a != b);
+            assert!(other.is_none() && now.len() == start.len(), "{name}: {other:?}");
+        }
+    }
 }

@@ -121,7 +121,8 @@ impl Character {
         date: &str,
         undo: Undo,
     ) -> Result<(), &'static str> {
-        if amount.is_zero() {
+        // Chummer notes negative qualities that way.
+        if amount.is_zero() && undo.kind != "AddQuality" {
             return Err("the amount is 0");
         }
         if c == Currency::Karma && amount.fract() != Decimal::ZERO {

@@ -12,6 +12,7 @@ use crate::bonus::{self, Context, Made, Source};
 use crate::character::Character;
 use crate::dom::{parse_dec, Element, Node};
 use crate::num::round_away;
+use crate::vehicles;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -22,10 +23,15 @@ pub enum Kind {
     Accessory,
     Cyberware,
     Bioware,
+    Vehicle,
+    VehicleMod,
+    WeaponMount,
+    /// Something for a weapon mount.
+    MountMod,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Gear,
         Kind::Armor,
         Kind::ArmorMod,
@@ -33,6 +39,10 @@ impl Kind {
         Kind::Accessory,
         Kind::Cyberware,
         Kind::Bioware,
+        Kind::Vehicle,
+        Kind::VehicleMod,
+        Kind::WeaponMount,
+        Kind::MountMod,
     ];
 
     /// The data file and the list in it.
@@ -45,6 +55,10 @@ impl Kind {
             Kind::Accessory => ("weapons", "accessories"),
             Kind::Cyberware => ("cyberware", "cyberwares"),
             Kind::Bioware => ("bioware", "biowares"),
+            Kind::Vehicle => ("vehicles", "vehicles"),
+            Kind::VehicleMod => ("vehicles", "mods"),
+            Kind::WeaponMount => ("vehicles", "weaponmounts"),
+            Kind::MountMod => ("vehicles", "weaponmountmods"),
         }
     }
 
@@ -55,7 +69,8 @@ impl Kind {
             Kind::Armor => Some("armors"),
             Kind::Weapon => Some("weapons"),
             Kind::Cyberware | Kind::Bioware => Some("cyberwares"),
-            Kind::ArmorMod | Kind::Accessory => None,
+            Kind::Vehicle => Some("vehicles"),
+            Kind::ArmorMod | Kind::Accessory | Kind::VehicleMod | Kind::WeaponMount | Kind::MountMod => None,
         }
     }
 
@@ -68,6 +83,10 @@ impl Kind {
             Kind::Accessory => "Weapon Accessory",
             Kind::Cyberware => "Cyberware",
             Kind::Bioware => "Bioware",
+            Kind::Vehicle => "Vehicle",
+            Kind::VehicleMod => "Vehicle Mod",
+            Kind::WeaponMount => "Vehicle Weapon Mount",
+            Kind::MountMod => "Vehicle Weapon Mod",
         }
     }
 
@@ -76,6 +95,7 @@ impl Kind {
         match self {
             Kind::ArmorMod => "ArmorMod",
             Kind::Accessory => "WeaponAccessory",
+            Kind::VehicleMod | Kind::MountMod => "VehicleMod",
             _ => self.label(),
         }
     }
@@ -94,13 +114,27 @@ impl Kind {
             "accessory" => Kind::Accessory,
             "cyberware" if e.text("improvementsource") == "Bioware" => Kind::Bioware,
             "cyberware" => Kind::Cyberware,
+            "vehicle" => Kind::Vehicle,
+            "weaponmount" => Kind::WeaponMount,
+            "mod" if vehicles::is_mount_mod(e) => Kind::MountMod,
+            "mod" => Kind::VehicleMod,
             _ => return None,
         })
     }
 }
 
 /// The lists inside an item that hold other items.
-pub const INSIDE: [&str; 5] = ["children", "gears", "armormods", "accessories", "underbarrel"];
+pub const INSIDE: [&str; 9] = [
+    "children",
+    "gears",
+    "armormods",
+    "accessories",
+    "underbarrel",
+    "mods",
+    "weaponmounts",
+    "weapons",
+    "cyberwares",
+];
 
 /// The items directly inside an item.
 pub fn inside(e: &Element) -> impl Iterator<Item = &Element> {
@@ -127,6 +161,8 @@ pub struct Make<'a> {
     pub from: &'a str,
     /// Whether its bonus counts.
     pub improve: bool,
+    /// How a weapon mount is built: visibility, flexibility and control.
+    pub options: &'a [&'a str],
 }
 
 impl Default for Make<'_> {
@@ -142,6 +178,7 @@ impl Default for Make<'_> {
             extra_mount: "",
             from: "",
             improve: true,
+            options: &[],
         }
     }
 }
@@ -150,7 +187,7 @@ impl Default for Make<'_> {
 /// data; `out!text` is always that text; `?out` is left out when there is
 /// nothing to say; `+out` copies a whole element; `~out` is a list to be
 /// filled, left out if it stays empty (`@out`: kept).
-fn fill(e: &mut Element, data: &Element, fields: &str) {
+pub(crate) fn fill(e: &mut Element, data: &Element, fields: &str) {
     for f in fields.split_whitespace() {
         if let Some(name) = f.strip_prefix('+') {
             e.push(match data.child(name) {
@@ -181,7 +218,7 @@ fn fill(e: &mut Element, data: &Element, fields: &str) {
 }
 
 /// Removes the lists and optional fields (`~`) that stayed empty.
-fn drop_empty(e: &mut Element, fields: &str) {
+pub(crate) fn drop_empty(e: &mut Element, fields: &str) {
     for name in fields.split_whitespace().filter_map(|f| f.strip_prefix('~')) {
         if e.child(name).is_some_and(|c| c.nodes.is_empty()) {
             e.remove(name);
@@ -237,10 +274,27 @@ const WARE: &str = "guid sourceid<id name category limbslot limbslotcount=1 inhe
     subsystems! wirelesson!False grade! location! extra! suite!False stolen!False essdiscount!0 \
     extraessadditivemultiplier!0 extraessmultiplicativemultiplier!1 forcegrade matrixcmfilled!0 matrixcmbonus=0 \
     prototypetranshuman!False +bonus +pairbonus +wirelessbonus +wirelesspairbonus ~allowgear ~allowdrug \
-    improvementsource! ~weaponguid @pairinclude @wirelesspairinclude ~children ~gears notes notesColor!Chocolate \
+    improvementsource! ~weaponguid ~vehicleguid @pairinclude @wirelesspairinclude ~children ~gears notes notesColor!Chocolate \
     discountedcost!False addtoparentess!False addtoparentcapacity!False isgeneware!False active!False \
     homenode!False devicerating programlimit<programs overclocked!None canformpersona {MATRIX} \
     canswapattributes!False sortorder!0";
+
+const VEHICLE: &str = "sourceid<id guid name category handling! offroadhandling! accel! offroadaccel! speed! \
+    offroadspeed! pilot body seats=0 armor sensor avail cost addslots!0 modslots powertrainmodslots=0 \
+    protectionmodslots=0 weaponmodslots=0 bodymodslots=0 electromagneticmodslots=0 cosmeticmodslots=0 source page \
+    parentid! sortorder!0 stolen!False physicalcmfilled!0 matrixcmfilled!0 vehiclename! @mods @weaponmounts @gears \
+    @weapons location! notes notesColor!Chocolate discountedcost!False dealerconnection!False active!False \
+    homenode!False devicerating programlimit<programs overclocked!None {MATRIX} canswapattributes!False";
+
+const VEHICLE_MOD: &str = "sourceid<id guid name category limit slots capacity rating!0 maxrating!0 \
+    ratinglabel=String_Rating conditionmonitor=0 avail cost extra! source page included!False equipped!True \
+    wirelesson!False subsystems! weaponmountcategories ammobonus=0 ammobonuspercent=0 ammoreplace @weapons \
+    ~cyberwares ~bonus ~wirelessbonus notes notesColor!Chocolate discountedcost!False \
+    useownattributesforweapon!False sortorder!0 stolen!False";
+
+const WEAPON_MOUNT: &str = "sourceid<id guid name category limit slots avail cost freecost!False extra! source page \
+    included!False equipped!True weaponmountcategories<weaponcategories weaponfilter weaponcapacity=1 @weapons \
+    @weaponmountoptions @mods notes notesColor!Chocolate discountedcost!False sortorder!0 stolen!False";
 
 fn fields(kind: Kind) -> String {
     let f = match kind {
@@ -250,6 +304,9 @@ fn fields(kind: Kind) -> String {
         Kind::Weapon => WEAPON,
         Kind::Accessory => ACCESSORY,
         Kind::Cyberware | Kind::Bioware => WARE,
+        Kind::Vehicle => VEHICLE,
+        Kind::VehicleMod | Kind::MountMod => VEHICLE_MOD,
+        Kind::WeaponMount => WEAPON_MOUNT,
     };
     f.replace("{MATRIX}", MATRIX)
 }
@@ -260,7 +317,10 @@ pub fn ratings(ctx: Context, kind: Kind, data: &Element, parent: Option<&Element
     let field = if kind == Kind::ArmorMod { "maxrating" } else { "rating" };
     let vars = [("Parent Rating", Decimal::from(parent.map_or(0, |p| p.int("rating"))))];
     let at = |s: &str| ctx.value(s, 0, &vars).map_or(0, round_away);
-    let max = at(data.text(field));
+    let max = match parent.filter(|p| kind == Kind::VehicleMod && p.name == "vehicle") {
+        Some(v) => vehicles::max_rating(ctx, data, v, ""),
+        None => at(data.text(field)),
+    };
     (max > 0).then(|| (at(data.text("minrating")).clamp(1, max), max))
 }
 
@@ -293,18 +353,20 @@ pub struct Builder<'a> {
     pub made: Made,
     /// Weapons that come with an item, such as the blade of a cyberspur.
     pub weapons: Vec<Element>,
+    /// Drones that come with an item, such as one built into an eye.
+    pub vehicles: Vec<Element>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(ctx: Context<'a>) -> Self {
-        Builder { ctx, made: Made::default(), weapons: Vec::new() }
+        Builder { ctx, made: Made::default(), weapons: Vec::new(), vehicles: Vec::new() }
     }
 
-    fn missing(&mut self, what: String) {
+    pub(crate) fn missing(&mut self, what: String) {
         self.made.missing.push(what);
     }
 
-    fn find(&mut self, kind: Kind, name: &str) -> Option<&'a Element> {
+    pub(crate) fn find(&mut self, kind: Kind, name: &str) -> Option<&'a Element> {
         let (doc, list) = kind.list();
         let cat = self.ctx.catalog;
         let found = cat.by_name(doc, list, name).or_else(|| cat.by_id(doc, list, name));
@@ -323,6 +385,9 @@ impl<'a> Builder<'a> {
             Kind::Weapon => "weapon",
             Kind::Accessory => "accessory",
             Kind::Cyberware | Kind::Bioware => "cyberware",
+            Kind::Vehicle => "vehicle",
+            Kind::VehicleMod | Kind::MountMod => "mod",
+            Kind::WeaponMount => "weaponmount",
         };
         let fields = fields(kind);
         let mut e = Element::new(element);
@@ -332,12 +397,21 @@ impl<'a> Builder<'a> {
         let max = ratings(self.ctx, kind, data, parent);
         let rating = max.map_or(0, |(lo, hi)| m.rating.clamp(lo, hi));
         // The armor itself has one only in name; so do most weapons.
-        e.set("rating", rating);
-        if data.text("rating") == "0" && kind != Kind::ArmorMod && !kind.is_ware() {
+        let for_vehicle = matches!(kind, Kind::VehicleMod | Kind::MountMod | Kind::WeaponMount);
+        if matches!(kind, Kind::VehicleMod | Kind::MountMod) {
+            e.set("maxrating", max.map_or(0, |m| m.1));
+        }
+        if e.child("rating").is_some() {
+            e.set("rating", rating);
+        }
+        if !for_vehicle && data.text("rating") == "0" && kind != Kind::ArmorMod && !kind.is_ware() {
             e.set("maxrating", "");
         }
         if !m.from.is_empty() {
-            e.set("cost", 0);
+            // Parts of a vehicle say what they would cost.
+            if !for_vehicle {
+                e.set("cost", 0);
+            }
             if e.child("parentid").is_some() {
                 e.set("parentid", m.from);
             }
@@ -383,26 +457,54 @@ impl<'a> Builder<'a> {
                 }
             }
             Kind::Cyberware | Kind::Bioware => self.ware_fields(&mut e, data, kind, m, parent),
+            Kind::Vehicle => self.vehicle_fields(&mut e, data),
+            Kind::WeaponMount => self.mount_fields(&mut e, data, m.options),
+            Kind::VehicleMod | Kind::MountMod => {
+                e.set(
+                    "ratinglabel",
+                    match data.text("rating").to_ascii_lowercase().as_str() {
+                        "qty" => "Label_Qty",
+                        "seats" => "Label_Seats",
+                        _ => e.text("ratinglabel"),
+                    }
+                    .to_string(),
+                );
+                let all = data.child("subsystems").into_iter().flat_map(|l| l.named("subsystem"));
+                e.set("subsystems", all.map(|c| c.own_text()).collect::<Vec<_>>().join(","));
+                for bonus in ["bonus", "wirelessbonus"] {
+                    match data.child(bonus) {
+                        Some(b) => *e.child_or_add(bonus) = b.clone(),
+                        None => e.remove(bonus),
+                    }
+                }
+                if data.child("useownattributesforweapon").is_some() {
+                    e.set("useownattributesforweapon", "True");
+                }
+            }
             _ => {}
         }
 
         // A gear's bonus counts from the start, a focus only once bonded.
         let focus = data.text("category").ends_with("Foci");
-        let bonus = data.child("bonus").filter(|_| m.improve);
+        let bonus = data.child("bonus").filter(|_| m.improve && !for_vehicle);
         if let Some(b) = bonus.filter(|_| !focus || kind != Kind::Gear) {
             let label = data.text("name");
             let source = Source { kind: kind.source(), name: &guid, label, rating, choice: m.choice };
             let made = bonus::create(self.ctx, b, &source);
             e.set("extra", &made.chosen);
             self.made.add(made);
-        } else if focus && kind == Kind::Gear {
+        } else if focus && kind == Kind::Gear && m.improve {
             self.missing(format!("{}: bonding it (its bonus counts once it is bonded)", data.text("name")));
         }
         if !m.choice.is_empty() && e.text("extra").is_empty() && e.child("extra").is_some() {
             e.set("extra", m.choice);
         }
 
-        self.parts(&mut e, data, kind, &guid);
+        match kind {
+            Kind::Vehicle => self.vehicle_parts(&mut e, data, &guid),
+            _ if for_vehicle => {}
+            _ => self.parts(&mut e, data, kind, &guid),
+        }
         drop_empty(&mut e, &fields);
         e
     }
@@ -474,8 +576,12 @@ impl<'a> Builder<'a> {
         if data.child("wirelessbonus").is_some() || data.child("wirelesspairbonus").is_some() {
             e.set("wirelesson", "True");
         }
-        if data.child("addvehicle").is_some() {
-            self.missing(format!("{}: the drone that comes with it", data.text("name")));
+        for v in data.named("addvehicle") {
+            let Some(d) = self.find(Kind::Vehicle, v.own_text()) else { continue };
+            let from = e.text("guid").to_string();
+            let made = self.build(Kind::Vehicle, d, &Make { from: &from, ..Make::default() }, None);
+            *e.child_or_add("vehicleguid") = Element::with_text("vehicleguid", made.text("guid"));
+            self.vehicles.push(made);
         }
         if data.child("addparentweaponaccessory").is_some() {
             self.missing(format!("{}: the accessory it adds to the weapon", data.text("name")));
@@ -679,9 +785,43 @@ impl Prices<'_> {
                 self.own_weapon(e) + parts.map(|p| self.total(p, &[e])).sum::<Decimal>()
             }
             Some(Kind::Accessory) => self.accessory(e, parents.first().copied()) + self.gears(e),
+            Some(Kind::Vehicle) => {
+                let parts = ["mods", "weaponmounts"].into_iter().flat_map(|l| list(e, l));
+                vehicles::own_cost(e) + parts.map(|p| self.total(p, &[e])).sum::<Decimal>() + self.gears(e)
+            }
+            Some(Kind::VehicleMod | Kind::MountMod) => {
+                let vehicle = parents.last().filter(|v| v.name == "vehicle");
+                let rules = self.ctx.sheet.vehicle_rules;
+                let mut vars = vehicle.map_or_else(Vec::new, |v| vehicles::names(v, rules, e.text("guid")));
+                if let Some(m) = parents.first().filter(|p| p.name == "weaponmount") {
+                    let slots: i32 =
+                        m.int("slots") + list(m, "weaponmountoptions").map(|o| o.int("slots")).sum::<i32>();
+                    vars.push(("Parent Slots", slots.into()));
+                    vars.push(("Parent Cost", self.own_mount(m)));
+                }
+                let own =
+                    if e.flag("included") { Decimal::ZERO } else { discounted(e, self.formula(e, &vars)) };
+                let ware = list(e, "cyberwares").map(|w| self.total(w, &[]));
+                own + ware.sum::<Decimal>() + self.weapons(e)
+            }
+            Some(Kind::WeaponMount) => {
+                let own =
+                    if e.flag("included") || e.flag("freecost") { Decimal::ZERO } else { self.own_mount(e) };
+                let around: Vec<&Element> = std::iter::once(e).chain(parents.iter().copied()).collect();
+                own + list(e, "mods").map(|m| self.total(m, &around)).sum::<Decimal>() + self.weapons(e)
+            }
             Some(_) => self.ware(e, e.text("grade"), parents.first().copied()),
             None => Decimal::ZERO,
         }
+    }
+
+    fn weapons(&self, e: &Element) -> Decimal {
+        list(e, "weapons").map(|w| self.total(w, &[])).sum()
+    }
+
+    fn own_mount(&self, e: &Element) -> Decimal {
+        let options: Decimal = list(e, "weaponmountoptions").map(|o| o.dec("cost")).sum();
+        discounted(e, self.formula(e, &[]) + options)
     }
 
     fn gears(&self, e: &Element) -> Decimal {
@@ -880,7 +1020,7 @@ impl Prices<'_> {
 /// nodes of each element on the way.
 pub type Path = Vec<usize>;
 
-/// Finds an item by guid among the character's gear, armor, weapons and ware.
+/// Finds an item by guid among everything the character owns.
 pub fn find(ch: &Character, guid: &str) -> Option<Path> {
     fn walk(e: &Element, guid: &str, path: &mut Path) -> bool {
         for (i, n) in e.nodes.iter().enumerate() {
@@ -902,7 +1042,7 @@ pub fn find(ch: &Character, guid: &str) -> Option<Path> {
     }
     ch.root.nodes.iter().enumerate().find_map(|(i, n)| {
         let Node::Element(s) = n else { return None };
-        if !matches!(s.name.as_str(), "gears" | "armors" | "weapons" | "cyberwares") {
+        if !matches!(s.name.as_str(), "gears" | "armors" | "weapons" | "cyberwares" | "vehicles") {
             return None;
         }
         let mut path = vec![i];

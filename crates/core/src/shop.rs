@@ -12,6 +12,7 @@ use crate::items::{self, inside, Builder, Kind, Make, Prices};
 use crate::num::round_away;
 use crate::requirements::Asker;
 use crate::settings::Settings;
+use crate::vehicles;
 
 /// The rules a change to a character follows.
 #[derive(Clone, Copy)]
@@ -75,7 +76,9 @@ impl<'a> Rules<'a> {
             "" => side,
             s => s,
         };
-        Asker { ch, settings: self.settings, catalog: self.catalog, into, side }.problems(data)
+        let path = into.and_then(|i| items::find(ch, i.text("guid")));
+        let around = path.and_then(|p| items::chain(ch, &p).first().copied()).filter(|t| t.name == "vehicle");
+        Asker { ch, settings: self.settings, catalog: self.catalog, into, around, side }.problems(data)
     }
 
     fn sheet(&self, ch: &Character) -> Sheet {
@@ -120,14 +123,21 @@ impl<'a> Rules<'a> {
             }
         };
 
-        let problems = self.problems(ch, order.data, parent, order.make.side);
+        let vehicle = chain.first().copied().filter(|v| v.name == "vehicle");
+        let mut problems = self.problems(ch, order.data, parent, order.make.side);
+        if let Some(p) = parent.filter(|p| kind == Kind::Weapon && p.name != "weapon") {
+            problems.extend(mount_problem(p, order.data));
+        }
         if !problems.is_empty() && !self.lenient {
             return Err(problems.join(". "));
         }
 
         let ctx = Context { ch, sheet: &sheet, catalog: self.catalog };
         let mut b = Builder::new(ctx);
-        let mut item = b.build(kind, order.data, &order.make, parent);
+        // What is in a vehicle does nothing for its owner.
+        let worn = vehicle.is_none();
+        let make = Make { improve: order.make.improve && worn, ..order.make.clone() };
+        let mut item = b.build(kind, order.data, &make, parent);
         if kind.is_ware() && item.text("forcegrade") != "None" {
             let (add, times) = essence::discount_now(ch, self.settings, self.catalog, kind == Kind::Bioware);
             item.set("extraessadditivemultiplier", add.normalize());
@@ -142,7 +152,7 @@ impl<'a> Rules<'a> {
         }
         let mut receipt =
             Receipt { guid: item.text("guid").into(), warnings: problems, ..Receipt::default() };
-        let essence_cost = (kind.is_ware() && (parent.is_none() || item.flag("addtoparentess")))
+        let essence_cost = (kind.is_ware() && worn && (parent.is_none() || item.flag("addtoparentess")))
             .then(|| essence::of_ware(ch, self.settings, self.catalog, &item));
 
         let before = match parent {
@@ -162,6 +172,7 @@ impl<'a> Rules<'a> {
         } else {
             receipt.missing = std::mem::take(&mut b.made.missing);
             let (made, weapons) = (std::mem::take(&mut b.made), std::mem::take(&mut b.weapons));
+            let vehicles = std::mem::take(&mut b.vehicles);
             drop(b);
             match &into {
                 None => new.root.child_or_add(list).push(item),
@@ -170,10 +181,22 @@ impl<'a> Rules<'a> {
                 }
             }
             made.apply(&mut new);
-            weapons.into_iter().for_each(|w| new.root.child_or_add("weapons").push(w));
+            let owner = match &into {
+                Some(path) if vehicle.is_some() => items::at_mut(&mut new, &path[..2]).expect("just found"),
+                _ => &mut new.root,
+            };
+            weapons.into_iter().for_each(|w| owner.child_or_add("weapons").push(w));
+            vehicles.into_iter().for_each(|v| new.root.child_or_add("vehicles").push(v));
             cost = self.whole_price(&new, &sheet, &receipt.guid).unwrap_or_default() - before;
             if parent.is_some() {
                 self.check_capacity(ch, &new, &sheet, order.into, &mut receipt.warnings);
+                self.check_slots(
+                    ch,
+                    &new,
+                    &sheet,
+                    vehicle.map_or("", |v| v.text("guid")),
+                    &mut receipt.warnings,
+                );
             }
         }
         if order.free {
@@ -193,9 +216,10 @@ impl<'a> Rules<'a> {
         if !cost.is_zero() {
             let undo = Undo {
                 qty: if kind == Kind::Gear { order.make.qty } else { Decimal::ZERO },
-                ..Undo::new(undo_kind(kind, parent), &receipt.guid)
+                ..Undo::new(undo_kind(kind, parent, vehicle.is_some()), &receipt.guid)
             };
             let what = match parent {
+                _ if vehicle.is_some() => vehicle_noun(kind, parent),
                 Some(p) if kind == Kind::Gear && p.name != "gear" => format!("{} Gear", noun(p)),
                 _ => kind.label().to_string(),
             };
@@ -208,13 +232,14 @@ impl<'a> Rules<'a> {
             essence::change_hole(&mut new, -round_away(ess * Decimal::ONE_HUNDRED), || None);
         }
         // Switches the wireless bonus on for ware that starts that way.
-        if kind.is_ware() {
+        if kind.is_ware() && worn {
             for guid in guids(&new, &receipt.guid) {
                 self.apply_wireless(&mut new, &guid, &mut receipt.missing);
             }
         }
-        self.settle(&mut new, &receipt.guid, kind.is_ware());
-        if kind.is_ware() && self.sheet(&new).essence < Decimal::ZERO {
+        self.keep_sensors(&mut new, &receipt.guid);
+        self.settle(&mut new, &receipt.guid, kind.is_ware() && worn);
+        if kind.is_ware() && worn && self.sheet(&new).essence < Decimal::ZERO {
             return Err(format!("{name} costs more essence than there is left"));
         }
         *ch = new;
@@ -244,6 +269,25 @@ impl<'a> Rules<'a> {
                     holds.normalize(),
                     used.normalize()
                 ));
+            }
+        }
+    }
+
+    fn check_slots(
+        &self,
+        old: &Character,
+        new: &Character,
+        sheet: &Sheet,
+        guid: &str,
+        warnings: &mut Vec<String>,
+    ) {
+        let at = |ch: &Character| {
+            let v = ch.items("vehicles", "vehicle").find(|v| v.text("guid") == guid && !guid.is_empty());
+            v.map(|v| vehicles::slots(Context { ch, sheet, catalog: self.catalog }, v)).unwrap_or_default()
+        };
+        for (before, (what, used, there)) in at(old).into_iter().zip(at(new)) {
+            if used > there && used > before.1 {
+                warnings.push(format!("{what}: there are {there} slots, and this would take {used}"));
             }
         }
     }
@@ -288,15 +332,18 @@ impl<'a> Rules<'a> {
             return Err(format!("{name} cannot be removed from {}", p.text("name")));
         }
         let kind = Kind::of(item).expect("found as an item");
+        let in_vehicle = chain[0].name == "vehicle" && parent.is_some();
         let what = match parent {
+            _ if in_vehicle => format!("{} {name}", vehicle_noun(kind, parent)),
             Some(p) if kind == Kind::Gear && p.name != "gear" => format!("{} Gear {name}", noun(p)),
             _ => format!("{} {name}", kind.label()),
         };
-        let counts = kind.is_ware() && (parent.is_none() || item.flag("addtoparentess"));
+        let counts = kind.is_ware() && !in_vehicle && (parent.is_none() || item.flag("addtoparentess"));
         let ess =
             if counts { essence::of_ware(ch, self.settings, self.catalog, item) } else { Default::default() };
         let is_hole = [essence::HOLE, essence::ANTI_HOLE].contains(&item.text("sourceid"));
         let top = chain[0].text("guid").to_string();
+        let sensors = vehicles::changes_sensors(item);
         let inner = parent.is_some();
 
         let sheet = self.sheet(ch);
@@ -319,6 +366,9 @@ impl<'a> Rules<'a> {
             worth -= self.price(ch, &sheet, &top).unwrap_or_default();
         }
 
+        if sensors {
+            vehicles::keep_sensors(ch, self.settings.vehicles, &top);
+        }
         crate::weapons::clear_clips(ch, &gone);
 
         // Weapons and vehicles that came with it, and theirs in turn.
@@ -356,7 +406,7 @@ impl<'a> Rules<'a> {
             ch.root.child_or_add("cyberwares").push(l);
             sync(ch, &guid);
         }
-        if leaves_hole && !is_hole && ch.created() {
+        if leaves_hole && !is_hole && !in_vehicle && ch.created() {
             let hundredths = round_away(ess * Decimal::ONE_HUNDRED);
             essence::change_hole(ch, hundredths, || {
                 let data = self.catalog.by_id("cyberware", "cyberwares", essence::HOLE)?;
@@ -377,8 +427,19 @@ impl<'a> Rules<'a> {
         };
         let e = items::at_mut(ch, &path).expect("just found");
         e.set("equipped", if on { "True" } else { "False" });
+        self.keep_sensors(ch, guid);
         sync(ch, guid);
         self.settle(ch, guid, false);
+    }
+
+    /// Brings the sensors of a vehicle in line after one of its mods changed.
+    fn keep_sensors(&self, ch: &mut Character, changed: &str) {
+        let Some(path) = items::find(ch, changed) else { return };
+        let chain = items::chain(ch, &path);
+        if chain.last().is_some_and(|m| vehicles::changes_sensors(m)) {
+            let vehicle = chain[0].text("guid").to_string();
+            vehicles::keep_sensors(ch, self.settings.vehicles, &vehicle);
+        }
     }
 
     /// Turns the wireless bonus on or off. Returns what of it is not applied.
@@ -400,8 +461,9 @@ impl<'a> Rules<'a> {
             let Some(path) = items::find(ch, guid) else {
                 return;
             };
-            let e = *items::chain(ch, &path).last().expect("the item itself");
-            if !e.flag("wirelesson") {
+            let chain = items::chain(ch, &path);
+            let e = *chain.last().expect("the item itself");
+            if !e.flag("wirelesson") || chain[0].name == "vehicle" {
                 return;
             }
             match e.child("wirelessbonus") {
@@ -528,7 +590,16 @@ impl<'a> Rules<'a> {
         let kind = undo.map_or("", |u| u.text(if c == Currency::Karma { "karmatype" } else { "nuyentype" }));
         match (c, kind) {
             (_, "" | "ManualAdd" | "ManualSubtract") => {}
-            (Currency::Karma, _) => crate::advance::take_back(&mut new, kind, object).map_err(|_| gone)?,
+            (Currency::Karma, _) => {
+                match self.take_back(&mut new, kind, undo.expect("it has a kind")) {
+                    Some(done) => done?,
+                    None => crate::advance::take_back(&mut new, kind, object).map_err(|_| gone)?,
+                }
+                self.keep_powers(ch, &mut new, &mut Vec::new());
+            }
+            (Currency::Nuyen, "ImproveInitiateGrade") => {
+                return Err("this paid for a grade: take back the karma for it, and this goes too".into())
+            }
             (Currency::Nuyen, k) if k.starts_with("Add") && k.ends_with("Gear") => {
                 let path = items::find(ch, object).ok_or(gone)?;
                 let e = items::at_mut(&mut new, &path).expect("just found");
@@ -543,7 +614,18 @@ impl<'a> Rules<'a> {
             }
             (
                 Currency::Nuyen,
-                "AddArmor" | "AddArmorMod" | "AddWeapon" | "AddWeaponAccessory" | "AddCyberware",
+                "AddArmor"
+                | "AddArmorMod"
+                | "AddWeapon"
+                | "AddWeaponAccessory"
+                | "AddCyberware"
+                | "AddVehicle"
+                | "AddVehicleMod"
+                | "AddVehicleWeapon"
+                | "AddVehicleWeaponAccessory"
+                | "AddVehicleWeaponMount"
+                | "AddVehicleWeaponMountMod"
+                | "AddVehicleModCyberware",
             ) => {
                 items::find(ch, object).ok_or(gone)?;
                 self.take_out(&mut new, object, false)?;
@@ -574,6 +656,13 @@ fn inner_list(parent: &Element, kind: Kind) -> Option<&'static str> {
         ("weapon", Kind::Accessory) => "accessories",
         ("weapon", Kind::Weapon) => "underbarrel",
         ("cyberware", Kind::Cyberware | Kind::Bioware) => "children",
+        ("vehicle", Kind::Gear) => "gears",
+        ("vehicle", Kind::VehicleMod) => "mods",
+        ("vehicle", Kind::WeaponMount) => "weaponmounts",
+        ("weaponmount", Kind::MountMod) => "mods",
+        ("weaponmount", Kind::Weapon) => "weapons",
+        ("mod", Kind::Weapon) if vehicles::holds_weapons(parent) => "weapons",
+        ("mod", Kind::Cyberware) if !parent.text("subsystems").is_empty() => "cyberwares",
         _ => return None,
     })
 }
@@ -586,7 +675,41 @@ fn noun(parent: &Element) -> &'static str {
     }
 }
 
-fn undo_kind(kind: Kind, parent: Option<&Element>) -> &'static str {
+/// What Chummer calls things in a vehicle.
+fn vehicle_noun(kind: Kind, parent: Option<&Element>) -> String {
+    match (kind, parent.map(|p| p.name.as_str())) {
+        (Kind::Gear, Some("accessory")) => "Vehicle Weapon Accessory Gear".into(),
+        (Kind::Cyberware | Kind::Bioware, _) => "Vehicle Cyberware Plugin".into(),
+        (Kind::Gear | Kind::Weapon | Kind::Accessory, _) => format!("Vehicle {}", kind.label()),
+        _ => kind.label().into(),
+    }
+}
+
+/// Why a weapon does not go on a mount.
+fn mount_problem(mount: &Element, weapon: &Element) -> Option<String> {
+    let name = vehicles::mount_name(mount);
+    let there = mount.child("weapons").map_or(0, |l| l.named("weapon").count()) as i32;
+    if mount.name == "weaponmount" && there >= mount.int("weaponcapacity").max(1) {
+        return Some(format!("{name} has a weapon already"));
+    }
+    let all = vehicles::weapon_categories(mount);
+    let is = |field: &str| all.iter().any(|c| c == weapon.text(field));
+    let fits = all.is_empty() || is("category") || is("sizecategory");
+    (!fits).then(|| format!("{} is not made for {name}", weapon.text("name")))
+}
+
+fn undo_kind(kind: Kind, parent: Option<&Element>, in_vehicle: bool) -> &'static str {
+    if in_vehicle {
+        return match (kind, parent.map(|p| p.name.as_str())) {
+            (Kind::Gear, _) => "AddVehicleGear",
+            (Kind::Weapon, _) => "AddVehicleWeapon",
+            (Kind::Accessory, _) => "AddVehicleWeaponAccessory",
+            (Kind::WeaponMount, _) => "AddVehicleWeaponMount",
+            (Kind::MountMod, _) => "AddVehicleWeaponMountMod",
+            (Kind::Cyberware | Kind::Bioware, _) => "AddVehicleModCyberware",
+            _ => "AddVehicleMod",
+        };
+    }
     match (kind, parent.map(|p| p.name.as_str())) {
         (Kind::Gear, Some("armor" | "armormod")) => "AddArmorGear",
         (Kind::Gear, Some("accessory")) => "AddWeaponGear",
@@ -597,11 +720,17 @@ fn undo_kind(kind: Kind, parent: Option<&Element>) -> &'static str {
         (Kind::Weapon, _) => "AddWeapon",
         (Kind::Accessory, _) => "AddWeaponAccessory",
         (Kind::Cyberware | Kind::Bioware, _) => "AddCyberware",
+        (Kind::Vehicle | Kind::VehicleMod | Kind::WeaponMount | Kind::MountMod, _) => "AddVehicle",
     }
 }
 
 /// A pile this could be added to.
 pub(crate) fn same(ch: &Character, item: &Element) -> Option<String> {
+    same_in(ch, ch.root.child("gears")?, item)
+}
+
+/// A pile in this list of gear.
+pub(crate) fn same_in(ch: &Character, gears: &Element, item: &Element) -> Option<String> {
     // What is in a weapon is not a pile to add to.
     let loaded = crate::weapons::in_clips(ch);
     if inside(item).next().is_some() {
@@ -616,7 +745,7 @@ pub(crate) fn same(ch: &Character, item: &Element) -> Option<String> {
             && g.text("parentid").is_empty()
             && !loaded.iter().any(|l| l == g.text("guid"))
     };
-    ch.items("gears", "gear").find(fits).map(|g| g.text("guid").to_string())
+    gears.named("gear").find(fits).map(|g| g.text("guid").to_string())
 }
 
 /// The guids of an item and everything in it.
@@ -650,30 +779,34 @@ fn unmount(e: &mut Element, loose: &mut Vec<Element>) {
 }
 
 /// Removes the improvements an item made (`suffix` "" for its plain bonus).
-fn forget(ch: &mut Character, guid: &str, suffix: &str) {
+pub(crate) fn forget(ch: &mut Character, guid: &str, suffix: &str) {
     let name = format!("{guid}{suffix}");
     let extra = format!("{name} ");
     let Some(list) = ch.root.child_mut("improvements") else {
         return;
     };
     let mut limits = Vec::new();
+    let mut gone = Vec::new();
     list.nodes.retain(|n| {
         let Node::Element(i) = n else { return true };
         let source = i.text("sourcename");
         let ours = source == name || source.starts_with(&extra);
         if ours && i.text("improvementttype") == "LimitModifier" {
             limits.push(i.text("improvedname").to_string());
+        } else if ours {
+            gone.push(i.clone());
         }
         !ours
     });
     if let Some(l) = ch.root.child_mut("limitmodifiers").filter(|_| !limits.is_empty()) {
         l.nodes.retain(|n| !matches!(n, Node::Element(e) if limits.iter().any(|g| g == e.text("guid"))));
     }
+    crate::traits::withdraw(ch, &gone);
 }
 
 /// Switches the improvements of an item and of everything in it on or off,
 /// by whether all of it is worn.
-fn sync(ch: &mut Character, guid: &str) {
+pub(crate) fn sync(ch: &mut Character, guid: &str) {
     fn walk(e: &Element, on: bool, out: &mut Vec<(String, bool)>) {
         let worn = e.text("equipped").is_empty() || e.flag("equipped");
         let unbonded = e.name == "gear" && e.text("category").ends_with("Foci") && !e.flag("bonded");
@@ -766,6 +899,27 @@ pub fn takes(ch: &Character, cat: &Catalog, guid: &str) -> Vec<(Kind, Vec<String
                 out.push((Kind::Gear, c));
             }
         }
+        Kind::Vehicle => {
+            out.push((Kind::VehicleMod, Vec::new()));
+            out.push((Kind::WeaponMount, vec!["Size".into()]));
+            out.push((Kind::Gear, Vec::new()));
+        }
+        Kind::WeaponMount => {
+            if e.child("weapons").is_none_or(|l| l.children().next().is_none()) {
+                out.push((Kind::Weapon, vehicles::weapon_categories(e)));
+            }
+            out.push((Kind::MountMod, Vec::new()));
+        }
+        Kind::VehicleMod => {
+            if vehicles::holds_weapons(e) {
+                out.push((Kind::Weapon, vehicles::weapon_categories(e)));
+            }
+            if !e.text("subsystems").is_empty() {
+                let c = e.text("subsystems").split(',').map(|s| s.trim().to_string()).collect();
+                out.push((Kind::Cyberware, c));
+            }
+        }
+        Kind::MountMod => {}
     }
     out
 }

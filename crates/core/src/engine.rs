@@ -107,6 +107,7 @@ pub struct Sheet {
     pub weapons: Vec<Weapon>,
     /// How many special weapon modifications there may be.
     pub special_modifications: i32,
+    pub vehicle_rules: crate::vehicles::VehicleRules,
     pub essence: Decimal,
     pub physical_cm: Stat,
     pub stun_cm: Stat,
@@ -1255,6 +1256,10 @@ impl<'a> Engine<'a> {
         sheet.preparation_cost = self.spell_cost("Preparations");
         sheet.complex_form_cost = self.complex_form_cost();
         sheet.geneware_cost = self.less("GenetechCostMultiplier");
+        sheet.vehicle_rules = crate::vehicles::VehicleRules {
+            no_limits: self.ch.root.flag("ignorerules"),
+            ..self.set.vehicles
+        };
         sheet.special_modifications = self.value("SpecialModificationLimit", "");
         sheet.weapons = self.weapons(&sheet.skills, sheet.limit_physical.value);
         sheet.attributes = self.attrs;

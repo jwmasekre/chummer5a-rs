@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::dom::Element;
+use crate::vehicles::VehicleRules;
 
 /// The karma costs used so far, in the standard rules.
-const KARMA: [(&str, i32); 13] = [
+const KARMA: [(&str, i32); 34] = [
     ("karmaattribute", 5),
     ("karmaspecialization", 7),
     ("karmaknospecialization", 7),
@@ -19,6 +20,27 @@ const KARMA: [(&str, i32); 13] = [
     ("karmanewcomplexform", 4),
     ("karmainitiation", 3),
     ("karmainitiationflat", 10),
+    ("karmaquality", 1),
+    ("karmametamagic", 15),
+    ("karmaenhancement", 2),
+    ("karmamysadpp", 5),
+    ("karmaalchemicalfocus", 3),
+    ("karmabanishingfocus", 2),
+    ("karmabindingfocus", 2),
+    ("karmacenteringfocus", 3),
+    ("karmacounterspellingfocus", 2),
+    ("karmadisenchantingfocus", 3),
+    ("karmaflexiblesignaturefocus", 3),
+    ("karmamaskingfocus", 3),
+    ("karmapowerfocus", 6),
+    ("karmaqifocus", 2),
+    ("karmaritualspellcastingfocus", 2),
+    ("karmaspellcastingfocus", 2),
+    ("karmaspellshapingfocus", 3),
+    ("karmasummoningfocus", 2),
+    ("karmasustainingfocus", 2),
+    ("karmaweaponfocus", 3),
+    ("karmacomplexformoption", 2),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +88,18 @@ pub struct Settings {
     pub more_lethal_gameplay: bool,
     /// Do not ask for the arts of Street Grimoire.
     pub ignore_art: bool,
+    pub vehicles: VehicleRules,
+    /// Qualities cost the same in play as at the start.
+    pub qualities_at_list_price: bool,
+    pub buy_off_at_list_price: bool,
+    /// Mystic adepts can buy power points in play.
+    pub mystic_adept_buys_points: bool,
+    /// Improved Ability can add as much as half the skill again, not half.
+    pub better_improved_ability: bool,
+    /// What a group, an ordeal and schooling take off the cost of
+    /// initiation, in percent; and of submersion.
+    pub initiation_discounts: [i32; 3],
+    pub submersion_discounts: [i32; 3],
 }
 
 impl Default for Settings {
@@ -110,6 +144,13 @@ impl Default for Settings {
             unarmed_improvements_apply_to_weapons: false,
             more_lethal_gameplay: false,
             ignore_art: false,
+            vehicles: VehicleRules::default(),
+            qualities_at_list_price: false,
+            buy_off_at_list_price: false,
+            mystic_adept_buys_points: false,
+            better_improved_ability: false,
+            initiation_discounts: [10, 10, 10],
+            submersion_discounts: [10, 20, 10],
         }
     }
 }
@@ -202,6 +243,20 @@ impl Settings {
             unarmed_improvements_apply_to_weapons: flag("unarmedimprovementsapplytoweapons", false),
             more_lethal_gameplay: flag("morelethalgameplay", false),
             ignore_art: flag("ignoreart", false),
+            vehicles: VehicleRules {
+                rigger5: e.child("books").is_some_and(|b| b.named("book").any(|b| b.own_text() == "R5")),
+                drone_mods: flag("dronemods", false),
+                drone_armor: flag("dronearmormultiplierenabled", false)
+                    .then(|| int("dronearmorflatnumber", 2)),
+                drone_pilot_limit: flag("dronemodsmaximumpilot", false),
+                no_limits: false,
+            },
+            qualities_at_list_price: flag("dontdoublequalities", false),
+            buy_off_at_list_price: flag("dontdoublequalityrefunds", false),
+            mystic_adept_buys_points: flag("mysaddppcareer", false),
+            better_improved_ability: flag("increasedimprovedabilitymodifier", false),
+            initiation_discounts: d.initiation_discounts,
+            submersion_discounts: d.submersion_discounts,
         }
     }
 }
