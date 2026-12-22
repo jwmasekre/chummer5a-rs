@@ -242,6 +242,7 @@ impl<'a> Rules<'a> {
         if kind.is_ware() && worn && self.sheet(&new).essence < Decimal::ZERO {
             return Err(format!("{name} costs more essence than there is left"));
         }
+        self.keep_powers(ch, &mut new, &mut receipt.missing);
         *ch = new;
         Ok(receipt)
     }
@@ -295,7 +296,10 @@ impl<'a> Rules<'a> {
     /// Takes an item away for good, with everything in it and everything
     /// that came with it.
     pub fn remove(&self, ch: &mut Character, guid: &str) -> Result<(), Fail> {
-        self.take_out(ch, guid, true).map(|_| ())
+        let old = ch.clone();
+        self.take_out(ch, guid, true)?;
+        self.keep_powers(&old, ch, &mut Vec::new());
+        Ok(())
     }
 
     /// Sells an item for a share (in percent) of what it is worth.
@@ -313,6 +317,7 @@ impl<'a> Rules<'a> {
             let undo = Undo::new("ManualAdd", "");
             new.record(Currency::Nuyen, got, &format!("Sold {what}"), date, undo)?;
         }
+        self.keep_powers(ch, &mut new, &mut Vec::new());
         *ch = new;
         Ok(got)
     }
@@ -395,6 +400,9 @@ impl<'a> Rules<'a> {
                 }
             }
         }
+        if let Some(l) = ch.root.child_mut("foci") {
+            l.nodes.retain(|n| !matches!(n, Node::Element(f) if gone.iter().any(|g| g == f.text("gearid"))));
+        }
         for g in &gone {
             forget(ch, g, "");
             forget(ch, g, "Wireless");
@@ -425,11 +433,13 @@ impl<'a> Rules<'a> {
         let Some(path) = items::find(ch, guid) else {
             return;
         };
+        let old = ch.clone();
         let e = items::at_mut(ch, &path).expect("just found");
         e.set("equipped", if on { "True" } else { "False" });
         self.keep_sensors(ch, guid);
         sync(ch, guid);
         self.settle(ch, guid, false);
+        self.keep_powers(&old, ch, &mut Vec::new());
     }
 
     /// Brings the sensors of a vehicle in line after one of its mods changed.
@@ -590,13 +600,10 @@ impl<'a> Rules<'a> {
         let kind = undo.map_or("", |u| u.text(if c == Currency::Karma { "karmatype" } else { "nuyentype" }));
         match (c, kind) {
             (_, "" | "ManualAdd" | "ManualSubtract") => {}
-            (Currency::Karma, _) => {
-                match self.take_back(&mut new, kind, undo.expect("it has a kind")) {
-                    Some(done) => done?,
-                    None => crate::advance::take_back(&mut new, kind, object).map_err(|_| gone)?,
-                }
-                self.keep_powers(ch, &mut new, &mut Vec::new());
-            }
+            (Currency::Karma, _) => match self.take_back(&mut new, kind, undo.expect("it has a kind")) {
+                Some(done) => done?,
+                None => crate::advance::take_back(&mut new, kind, object).map_err(|_| gone)?,
+            },
             (Currency::Nuyen, "ImproveInitiateGrade") => {
                 return Err("this paid for a grade: take back the karma for it, and this goes too".into())
             }
@@ -640,9 +647,10 @@ impl<'a> Rules<'a> {
         if let Some(l) = new.root.child_mut("expenses") {
             l.nodes.retain(|n| !matches!(n, Node::Element(e) if e.text("guid") == expense));
         }
-        *ch = new;
         // Magic may have been bought or lost.
-        essence::refresh(ch, self.settings, self.catalog);
+        essence::refresh(&mut new, self.settings, self.catalog);
+        self.keep_powers(ch, &mut new, &mut Vec::new());
+        *ch = new;
         Ok(())
     }
 }
@@ -809,7 +817,7 @@ pub(crate) fn forget(ch: &mut Character, guid: &str, suffix: &str) {
 pub(crate) fn sync(ch: &mut Character, guid: &str) {
     fn walk(e: &Element, on: bool, out: &mut Vec<(String, bool)>) {
         let worn = e.text("equipped").is_empty() || e.flag("equipped");
-        let unbonded = e.name == "gear" && e.text("category").ends_with("Foci") && !e.flag("bonded");
+        let unbonded = crate::traits::is_focus(e) && !e.flag("bonded");
         let on = on && worn;
         let replaced = e.flag("wirelesson")
             && e.child("wirelessbonus")

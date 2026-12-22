@@ -12,7 +12,7 @@ use crate::items::{Builder, Kind, Make};
 use crate::num::{div_away, round_away};
 
 /// The options of a game that concern vehicles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VehicleRules {
     /// Rigger 5.0 is in use: slots come in six categories.
     pub rigger5: bool,
@@ -23,18 +23,6 @@ pub struct VehicleRules {
     pub drone_pilot_limit: bool,
     /// No limits at all.
     pub no_limits: bool,
-}
-
-impl Default for VehicleRules {
-    fn default() -> Self {
-        VehicleRules {
-            rigger5: false,
-            drone_mods: false,
-            drone_armor: None,
-            drone_pilot_limit: false,
-            no_limits: false,
-        }
-    }
 }
 
 /// Where modification slots go in Rigger 5.0.

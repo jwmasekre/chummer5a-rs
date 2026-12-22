@@ -459,7 +459,7 @@ fn focus_setting(gear: &Element) -> (String, i32) {
 }
 
 pub fn is_focus(gear: &Element) -> bool {
-    gear.name == "gear" && gear.text("category") == "Foci"
+    gear.name == "gear" && gear.text("category").ends_with("Foci")
 }
 
 fn mark(on: bool) -> &'static str {
@@ -1317,10 +1317,10 @@ impl Rules<'_> {
     }
 }
 
-/// The foci a character has bonded.
-pub fn bonded(ch: &Character) -> Vec<&Element> {
+/// The foci a character has, wherever they are.
+pub fn foci(ch: &Character) -> Vec<&Element> {
     fn walk<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
-        if is_focus(e) && e.flag("bonded") {
+        if is_focus(e) {
             out.push(e);
         }
         items::inside(e).for_each(|c| walk(c, out));
@@ -1332,6 +1332,11 @@ pub fn bonded(ch: &Character) -> Vec<&Element> {
         ch.items(list, item).for_each(|e| walk(e, &mut out));
     }
     out
+}
+
+/// Those that are bonded.
+pub fn bonded(ch: &Character) -> Vec<&Element> {
+    foci(ch).into_iter().filter(|f| f.flag("bonded")).collect()
 }
 
 fn power_mut<'a>(ch: &'a mut Character, guid: &str) -> Result<&'a mut Element, String> {

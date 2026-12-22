@@ -10,6 +10,7 @@ mod roster;
 mod sheet;
 mod store;
 mod theme;
+mod traits;
 mod widgets;
 
 use eframe::egui;

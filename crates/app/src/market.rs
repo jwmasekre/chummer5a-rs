@@ -9,6 +9,7 @@ use chummer_core::dom::Element;
 use chummer_core::engine::{compute, Sheet};
 use chummer_core::items::{self, Kind, Make, Prices};
 use chummer_core::shop::{Order, Receipt, Rules};
+use chummer_core::vehicles::mount_options;
 use chummer_core::weapons::Weapon;
 use eframe::egui::{self, RichText, Ui};
 use rust_decimal::Decimal;
@@ -40,6 +41,8 @@ pub struct Market {
     side: &'static str,
     price: f64,
     mount: String,
+    /// How a weapon mount is built: visibility, flexibility and control.
+    built: [String; 3],
     markup: f64,
     discount: bool,
     free: bool,
@@ -98,7 +101,7 @@ fn question(o: &Open, catalog: &Catalog, data: &Element) -> Option<Choice> {
 }
 
 /// The numbers a player looks at that differ between two sheets.
-fn changes(a: &Sheet, b: &Sheet) -> Vec<String> {
+pub fn changes(a: &Sheet, b: &Sheet) -> Vec<String> {
     let mut out = Vec::new();
     let mut say = |name: &str, a: String, b: String| {
         if a != b {
@@ -182,6 +185,7 @@ impl Market {
             side: "Left",
             price: 0.0,
             mount: String::new(),
+            built: Default::default(),
             markup: 0.0,
             discount: false,
             free: false,
@@ -283,6 +287,10 @@ impl Market {
                 return false;
             }
             let category = e.text("category");
+            // The other parts of a mount are chosen with it.
+            if kind == Kind::WeaponMount && category != "Size" {
+                return false;
+            }
             if !fits.is_empty() && !fits.iter().any(|f| f == category) {
                 return false;
             }
@@ -361,6 +369,7 @@ impl Market {
         self.selected = e.text("id").to_string();
         self.choice.clear();
         self.mount.clear();
+        self.built = Default::default();
         self.problem.clear();
         self.bought.clear();
         self.lenient = false;
@@ -414,6 +423,14 @@ impl Market {
         };
         ui.label(format!("Availability {avail}{law}"));
         let facts = [
+            ("Handling", "handling"),
+            ("Speed", "speed"),
+            ("Acceleration", "accel"),
+            ("Body", "body"),
+            ("Pilot", "pilot"),
+            ("Sensor", "sensor"),
+            ("Seats", "seats"),
+            ("Slots", "slots"),
             ("Armor", "armor"),
             ("Damage", "damage"),
             ("AP", "ap"),
@@ -449,6 +466,15 @@ impl Market {
         };
         if !mounts.is_empty() && !mounts.contains(&self.mount) {
             self.mount = mounts[0].clone();
+        }
+        let ways = match parent.filter(|_| kind == Kind::WeaponMount) {
+            Some(v) => mount_options(catalog, data, v).to_vec(),
+            None => Vec::new(),
+        };
+        for ((_, options), chosen) in ways.iter().zip(&mut self.built) {
+            if !options.iter().any(|x| x.text("name") == chosen) {
+                *chosen = options.first().map_or("", |x| x.text("name")).to_string();
+            }
         }
         egui::Grid::new("terms").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             if let Some((lo, hi)) = ratings {
@@ -494,6 +520,24 @@ impl Market {
                         ui.selectable_value(&mut self.mount, m.clone(), m);
                     }
                 });
+                ui.end_row();
+            }
+            for ((what, options), chosen) in ways.iter().zip(&mut self.built) {
+                ui.label(*what);
+                egui::ComboBox::from_id_salt(what).selected_text(chosen.clone()).width(260.0).show_ui(
+                    ui,
+                    |ui| {
+                        for x in options {
+                            let (name, slots) = (x.text("name"), x.int("slots"));
+                            let text = match slots {
+                                0 => name.to_string(),
+                                1 => format!("{name} (+1 slot)"),
+                                n => format!("{name} (+{n} slots)"),
+                            };
+                            ui.selectable_value(chosen, name.to_string(), text);
+                        }
+                    },
+                );
                 ui.end_row();
             }
             if let Some(c) = &asked {
@@ -543,11 +587,13 @@ impl Market {
 
         let decimal = |f: f64| Decimal::try_from(f).unwrap_or_default().round_dp(2);
         let (choice, grade, mount) = (self.choice.trim().to_string(), self.grade.clone(), self.mount.clone());
+        let built = self.built.clone();
+        let options: Vec<&str> = built.iter().map(|b| b.as_str()).filter(|b| !b.is_empty()).collect();
         let order = Order {
             kind,
             data,
             make: Make {
-                options: &[],
+                options: &options,
                 rating: self.rating,
                 qty: if kind == Kind::Gear { self.qty.into() } else { Decimal::ONE },
                 grade: &grade,
@@ -571,7 +617,7 @@ impl Market {
 
         // Worked out only when something changed.
         let key = format!(
-            "{} {} {kind:?} {} {} {grade} {choice} {} {} {mount} {} {} {} {} {}",
+            "{} {} {built:?} {kind:?} {} {} {grade} {choice} {} {} {mount} {} {} {} {} {}",
             o.edits,
             self.selected,
             self.rating,

@@ -123,7 +123,9 @@ pub fn tile_size(ui: &Ui, min_width: f32, height: f32) -> Vec2 {
 }
 
 /// The boxes of a condition monitor. Returns the new number of filled boxes
-/// when one is clicked: clicking the last filled box clears it.
+/// when one is clicked: clicking the last filled box clears it. Every full
+/// row costs dice, unless `row` is 0. Of a name such as "Matrix of Eagle"
+/// only the first part is shown.
 pub fn monitor(
     ui: &mut Ui,
     p: &Palette,
@@ -133,12 +135,13 @@ pub fn monitor(
     row: i32,
 ) -> Option<i32> {
     let mut out = None;
-    let row = row.max(1);
+    let (penalties, row) = (row > 0, if row > 0 { row } else { 10 });
+    let shown = name.split(" of ").next().unwrap_or(name);
     let size = Vec2::new(32.0, 24.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(name).font(strong(16.0)));
+            ui.label(RichText::new(shown).font(strong(16.0)));
             let color = if filled > 0 { p.danger } else { p.dim };
             ui.label(RichText::new(format!("{filled} / {boxes}")).font(mono(15.0)).color(color));
         });
@@ -165,7 +168,7 @@ pub fn monitor(
                         if on { 2.0 } else { 0.0 },
                     ));
                     // The last box of a row is where the penalty grows.
-                    if !over && (i + 1) % row == 0 {
+                    if penalties && !over && (i + 1) % row == 0 {
                         let text = format!("-{}", (i + 1) / row);
                         let color = if on { p.bg } else { p.dim };
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, text, mono(13.0), color);

@@ -66,6 +66,7 @@ fn every_page_draws_for_every_character() {
             Tab::Skills,
             Tab::Combat,
             Tab::Gear,
+            Tab::Vehicles,
             Tab::Magic,
             Tab::Contacts,
             Tab::Ledger,
@@ -330,4 +331,131 @@ fn what_does_not_fit_needs_the_gamemaster() {
     click(&mut h, "The gamemaster allows it");
     click(&mut h, "Buy");
     assert!(nuyen(&mut h) < had);
+}
+
+fn pick(h: &mut Harness<'static, Option<App>>, question: &str, answer: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, question).click();
+    h.run_steps(4);
+    let l = h.get_all_by_label(answer).last().unwrap();
+    l.click();
+    h.run_steps(4);
+}
+
+fn has(h: &mut Harness<'static, Option<App>>, list: &str, item: &str, name: &str) -> usize {
+    app(h).open.as_ref().unwrap().ch.items(list, item).filter(|q| q.text("name") == name).count()
+}
+
+#[test]
+fn a_quality_is_gained_and_bought_off() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Wesson.chum5", "quality")));
+    earn(&mut h, Currency::Karma, 200);
+    let had = karma(&mut h);
+    click(&mut h, "Gain a quality");
+    write(&mut h, "Find", "bad luck");
+    click(&mut h, "Bad Luck");
+    click(&mut h, "Gain");
+    click(&mut h, "Done");
+    assert_eq!((has(&mut h, "qualities", "quality", "Bad Luck"), karma(&mut h)), (1, had));
+    click(&mut h, "Remove Bad Luck");
+    click(&mut h, "Buy it off");
+    assert_eq!(has(&mut h, "qualities", "quality", "Bad Luck"), 0);
+    assert_eq!(had - karma(&mut h), 24.into());
+}
+
+#[test]
+fn a_question_is_asked_before_a_quality() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Wesson.chum5", "asked")));
+    earn(&mut h, Currency::Karma, 200);
+    let had = karma(&mut h);
+    click(&mut h, "Gain a quality");
+    write(&mut h, "Find", "exceptional attribute");
+    click(&mut h, "Exceptional Attribute");
+    click(&mut h, "Gain");
+    assert_eq!(has(&mut h, "qualities", "quality", "Exceptional Attribute"), 0, "it has to be answered");
+    pick(&mut h, "Attribute for Exceptional Attribute", "BOD");
+    click(&mut h, "Gain");
+    assert_eq!(has(&mut h, "qualities", "quality", "Exceptional Attribute"), 1);
+    assert_eq!(had - karma(&mut h), 28.into());
+}
+
+#[test]
+fn a_mage_initiates_and_learns() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Munin_Career.chum5", "initiate")));
+    earn(&mut h, Currency::Karma, 200);
+    let had = karma(&mut h);
+    click(&mut h, "Magic & Matrix");
+    click(&mut h, "Initiate");
+    click(&mut h, "With an ordeal, 10% off");
+    // The page behind has the same button.
+    h.get_all_by_label("Initiate").last().unwrap().click();
+    h.run_steps(4);
+    assert_eq!(app(&mut h).open.as_ref().unwrap().ch.root.int("initiategrade"), 2);
+    assert_eq!(had - karma(&mut h), 15.into(), "(10 + 2 x 3) less 10%, rounded up");
+    let had = karma(&mut h);
+    // The metamagic takes the art of the same name first.
+    click(&mut h, "Learn an art");
+    write(&mut h, "Find", "centering");
+    click(&mut h, "Centering");
+    click(&mut h, "Learn");
+    click(&mut h, "Done");
+    assert_eq!(has(&mut h, "arts", "art", "Centering"), 1);
+    click(&mut h, "Learn a metamagic");
+    write(&mut h, "Find", "centering");
+    // The art is on the page behind.
+    h.get_all_by_label("Centering").last().unwrap().click();
+    h.run_steps(3);
+    click(&mut h, "Learn");
+    assert_eq!((has(&mut h, "metamagics", "metamagic", "Centering"), karma(&mut h)), (1, had));
+}
+
+#[test]
+fn an_adept_moves_power_points() {
+    let mut h = window(Some(&copy("Wesson.chum5", "powers")));
+    click(&mut h, "Magic & Matrix");
+    let used =
+        |h: &mut Harness<'static, Option<App>>| app(h).open.as_ref().unwrap().sheet.power_points.unwrap().0;
+    let before = used(&mut h);
+    let label = {
+        let o = app(&mut h).open.as_ref().unwrap();
+        let mut all = o.ch.items("powers", "power");
+        let p = all.find(|p| p.flag("levels") && p.int("rating") > 0).unwrap();
+        match p.text("extra") {
+            "" => format!("Lower {}", p.text("name")),
+            x => format!("Lower {} ({x})", p.text("name")),
+        }
+    };
+    click(&mut h, &label);
+    assert!(used(&mut h) < before);
+}
+
+#[test]
+fn a_drone_is_bought_and_armed() {
+    use chummer_core::character::Currency;
+    let mut h = window(Some(&copy("Wesson.chum5", "drone")));
+    earn(&mut h, Currency::Nuyen, 500_000);
+    click(&mut h, "Vehicles");
+    click(&mut h, "Buy a vehicle or drone");
+    write(&mut h, "Find", "roto-drone");
+    click(&mut h, "MCT-Nissan Roto-drone (Medium)");
+    click(&mut h, "Buy");
+    click(&mut h, "Done");
+    assert!(h.query_by_label("Handling 4").is_some());
+    click(&mut h, "Menu for MCT-Nissan Roto-drone (Medium)");
+    click(&mut h, "Add something to it");
+    click(&mut h, "Vehicle Weapon Mount");
+    let had = nuyen(&mut h);
+    click(&mut h, "Standard");
+    click(&mut h, "Buy");
+    assert!(nuyen(&mut h) < had);
+    click(&mut h, "Done");
+    let o = app(&mut h).open.as_ref().unwrap();
+    let drone = o.ch.items("vehicles", "vehicle").last().unwrap();
+    assert_eq!(drone.child("weaponmounts").unwrap().children().count(), 1);
+    h.get_by_label("Physical of MCT-Nissan Roto-drone (Medium) box 2").click();
+    h.run_steps(3);
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert_eq!(o.ch.items("vehicles", "vehicle").last().unwrap().int("physicalcmfilled"), 2);
 }

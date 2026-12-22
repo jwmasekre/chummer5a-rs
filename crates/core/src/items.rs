@@ -494,7 +494,7 @@ impl<'a> Builder<'a> {
             e.set("extra", &made.chosen);
             self.made.add(made);
         } else if focus && kind == Kind::Gear && m.improve {
-            self.missing(format!("{}: bonding it (its bonus counts once it is bonded)", data.text("name")));
+            self.missing(format!("{}: its bonus, until it is bonded on the Magic tab", data.text("name")));
         }
         if !m.choice.is_empty() && e.text("extra").is_empty() && e.child("extra").is_some() {
             e.set("extra", m.choice);
