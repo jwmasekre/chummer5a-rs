@@ -17,14 +17,18 @@ use rust_decimal::Decimal;
 use crate::dice_panel::DicePanel;
 use crate::making::Newcomer;
 use crate::roster::Roster;
+use crate::seat::{Place, Seat};
 use crate::store::{self, Prefs};
 use crate::theme::{self, heading, strong, Palette, ThemeId};
-use crate::{browser, rules, sheet, widgets};
+use crate::{browser, campaign, rules, sheet, widgets};
+use chummer_net::lock;
+use chummer_net::protocol::Rolled;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Roster,
     Sheet,
+    Campaign,
     Rules,
     Data,
 }
@@ -46,6 +50,8 @@ pub struct Open {
     /// The character as it was before play started, until that is saved.
     pub before_play: Option<Character>,
     backed_up: bool,
+    /// Where it is, if it belongs to a campaign.
+    pub place: Option<Place>,
 }
 
 /// A name nothing has in a folder yet: `Name.chum5`, `Name 2.chum5`, ...
@@ -89,6 +95,7 @@ impl Open {
             flaws,
             before_play: None,
             backed_up: false,
+            place: None,
         };
         (o, catalog)
     }
@@ -103,6 +110,14 @@ impl Open {
         self.warnings = warnings;
         self.edits += 1;
         catalog
+    }
+
+    /// Takes over a newer version of the character.
+    fn replace(&mut self, ch: Character, catalog: &Catalog) {
+        self.ch = ch;
+        self.edits += 1;
+        self.sheet = compute(&self.ch, &self.settings, catalog);
+        self.flaws = Rules::new(&self.settings, catalog).flaws(&self.ch);
     }
 
     /// What there is to spend.
@@ -132,7 +147,8 @@ impl Open {
         }
     }
 
-    pub fn save(&mut self, catalog: &Catalog) -> Result<(), chummer_data::Error> {
+    /// Makes the character ready to be written.
+    fn settle(&mut self, catalog: &Catalog) -> Result<(), chummer_data::Error> {
         let rules = Rules::new(&self.settings, catalog);
         // The file says what is left, for the roster and for Chummer.
         rules.note_budget(&mut self.ch);
@@ -143,6 +159,11 @@ impl Open {
             chummer_data::save_character(&free_name(dir, &format!("{stem} (Create Mode)")), &old, false)?;
             self.before_play = None;
         }
+        Ok(())
+    }
+
+    pub fn save(&mut self, catalog: &Catalog) -> Result<(), chummer_data::Error> {
+        self.settle(catalog)?;
         chummer_data::save_character(&self.path, &self.ch, !self.backed_up)?;
         self.backed_up = true;
         self.changed = false;
@@ -156,6 +177,8 @@ enum Next {
     Open(PathBuf),
     /// The street name and the rules.
     New([String; 2]),
+    /// The id of a runner in the campaign.
+    Seated(String),
     Close,
     Quit,
 }
@@ -180,6 +203,8 @@ pub struct App {
     asking: Option<Next>,
     newcomer: Option<Newcomer>,
     quitting: bool,
+    pub campaign_ui: campaign::State,
+    pub seat: Seat,
 }
 
 fn read_library(home: Option<&Path>, others: &[PathBuf]) -> Result<Library, String> {
@@ -220,6 +245,8 @@ impl App {
             asking: None,
             newcomer: None,
             quitting: false,
+            campaign_ui: Default::default(),
+            seat: Seat::None,
         }
     }
 
@@ -251,8 +278,12 @@ impl App {
 
     /// The rules or the custom data may be different now.
     fn refit(&mut self) {
+        let library = match (&self.open, &self.seat) {
+            (Some(Open { place: Some(_), .. }), Seat::Play(p)) => &p.library,
+            _ => &self.library,
+        };
         self.catalog = match &mut self.open {
-            Some(o) => o.refit(&self.library),
+            Some(o) => o.refit(library),
             None => self.library.base().clone(),
         };
     }
@@ -261,6 +292,10 @@ impl App {
         match read_library(self.home.as_deref(), &self.prefs.custom) {
             Ok(l) => {
                 self.library = l;
+                if let Seat::Play(p) = &mut self.seat {
+                    p.read_again(&self.library);
+                }
+                self.campaign_rules();
                 self.refit();
             }
             Err(e) => self.error = Some(e),
@@ -269,7 +304,10 @@ impl App {
 
     fn rules_action(&mut self, a: rules::Action) {
         match a {
-            rules::Action::Changed => self.refit(),
+            rules::Action::Changed => {
+                self.campaign_rules();
+                self.refit();
+            }
             rules::Action::Reload => {
                 self.read_again();
                 self.rules_ui.say("Everything was read again.".into(), false);
@@ -294,8 +332,165 @@ impl App {
         }
     }
 
+    /// The gamemaster's rules may have changed.
+    pub fn campaign_rules(&mut self) {
+        if let Seat::Gm(g) = &mut self.seat {
+            g.read_rules(&self.library);
+        }
+    }
+
+    /// Opens a runner of the campaign, once unsaved changes to another
+    /// character are dealt with.
+    pub fn go_seated(&mut self, id: &str) {
+        self.keep(true);
+        match self.open.as_ref().is_some_and(|o| o.changed) {
+            true => self.asking = Some(Next::Seated(id.into())),
+            false => self.open_seated(id),
+        }
+    }
+
+    fn open_seated(&mut self, id: &str) {
+        self.keep(true);
+        let (ch, path, place) = match self.seat.read(id) {
+            Ok(r) => r,
+            Err(e) => {
+                self.error = Some(format!("That character did not open. {e}"));
+                return;
+            }
+        };
+        let library = match &self.seat {
+            Seat::Play(p) => &p.library,
+            _ => &self.library,
+        };
+        let (mut o, catalog) = Open::new(ch, library);
+        (o.path, o.place, o.changed) = (path, Some(place), false);
+        self.show((o, catalog));
+    }
+
+    fn seated(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.place.is_some())
+    }
+
+    /// Writes what changed in the campaign.
+    pub fn keep(&mut self, now: bool) {
+        let due = |at: &Place| now || at.due();
+        if let Some(o) = self.open.as_mut().filter(|o| o.changed && o.place.as_ref().is_some_and(due)) {
+            let result = o.settle(&self.catalog).map_err(|e| e.to_string()).and_then(|()| {
+                let at = o.place.as_mut().expect("it has a place");
+                self.seat.write(at, &o.ch)
+            });
+            o.changed = false;
+            match result {
+                Ok(None) => {}
+                Ok(Some(n)) => {
+                    o.replace(n.ch, &self.catalog);
+                    if n.lost {
+                        let text = "The gamemaster changed the same thing at that moment, so your last \
+                                    change does not count.";
+                        self.error = Some(text.into());
+                    }
+                }
+                Err(e) => self.error = Some(format!("The change was not kept. {e}")),
+            }
+        }
+        if let Seat::Gm(g) = &mut self.seat {
+            if let Err(e) = g.keep(now) {
+                self.error = Some(format!("The campaign was not saved. {e}"));
+            }
+        }
+    }
+
+    /// Takes over what happened in the campaign since the last frame.
+    fn catch_up(&mut self) {
+        let refit = match &mut self.seat {
+            Seat::None => return,
+            Seat::Gm(g) => {
+                g.refresh(&self.library);
+                false
+            }
+            Seat::Play(p) => p.refresh(&self.library),
+        };
+        let place = self.open.as_ref().and_then(|o| o.place.as_ref());
+        match place.map(|at| (self.seat.moved(at), at.id.clone())) {
+            None => {}
+            Some((None, _)) => {
+                self.shut();
+                self.error = Some("The character that was open is no longer in the campaign.".into());
+            }
+            // Changes made here are put together with theirs when written.
+            Some((Some(true), _)) if self.open.as_ref().is_some_and(|o| o.changed) => self.keep(true),
+            Some((Some(true), id)) => {
+                if let (Ok((ch, path, place)), Some(o)) = (self.seat.read(&id), &mut self.open) {
+                    let other = ch.root.text("settings") != o.ch.root.text("settings");
+                    o.replace(ch, &self.catalog);
+                    (o.path, o.place) = (path, Some(place));
+                    if other {
+                        self.refit();
+                    }
+                }
+            }
+            Some((Some(false), _)) => {}
+        }
+        if refit && self.seated() {
+            self.refit();
+        }
+    }
+
+    /// Closes the character.
+    fn shut(&mut self) {
+        self.open = None;
+        self.catalog = self.library.base().clone();
+        if self.page == Page::Sheet {
+            self.page = if matches!(self.seat, Seat::None) { Page::Roster } else { Page::Campaign };
+        }
+    }
+
+    /// Leaves the campaign, if one is open.
+    pub fn leave(&mut self) {
+        self.keep(true);
+        if self.seated() {
+            self.shut();
+        }
+        self.seat = Seat::None;
+        self.dice.open = true;
+        self.campaign_ui = campaign::State::default();
+    }
+
+    pub fn fail(&mut self, e: String) {
+        self.error = Some(e);
+    }
+
+    pub fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
+    /// Shows the rolls made here to the others.
+    fn share_rolls(&mut self) {
+        let news = std::mem::take(&mut self.dice.news);
+        let name = self.open.as_ref().map(|o| o.ch.display_name().to_string());
+        for (what, r) in news {
+            match &self.seat {
+                Seat::None => {}
+                Seat::Gm(g) => {
+                    let who = name.as_deref().unwrap_or("Gamemaster");
+                    lock(&g.table).roll(Rolled::new(who, &what, &r));
+                }
+                Seat::Play(p) => {
+                    let player = lock(&p.game).player.clone();
+                    if let Some(s) = &p.session {
+                        s.rolled(Rolled::new(name.as_deref().unwrap_or(&player), &what, &r));
+                    }
+                }
+            }
+        }
+    }
+
     /// Returns whether it was saved.
     fn save(&mut self) -> bool {
+        if self.seated() {
+            self.keep(true);
+            return true;
+        }
         let Some(o) = &mut self.open else { return true };
         if o.path.as_os_str().is_empty() {
             let name = o.ch.display_name();
@@ -319,6 +514,7 @@ impl App {
     }
 
     fn go(&mut self, next: Next, ctx: &egui::Context) {
+        self.keep(true);
         if self.open.as_ref().is_some_and(|o| o.changed) {
             self.asking = Some(next);
             return;
@@ -326,10 +522,10 @@ impl App {
         match next {
             Next::Open(path) => self.open_file(&path),
             Next::New(how) => self.create(how),
+            Next::Seated(id) => self.open_seated(&id),
             Next::Close => {
-                self.open = None;
-                self.catalog = self.library.base().clone();
-                self.page = Page::Roster;
+                self.page = Page::Sheet;
+                self.shut();
                 if let Some(dir) = &self.prefs.folder {
                     self.roster.scan(dir, ctx);
                 }
@@ -364,6 +560,7 @@ impl App {
                 if let Some(name) = &name {
                     tab(ui, Page::Sheet, name);
                 }
+                tab(ui, Page::Campaign, "Campaign");
                 tab(ui, Page::Rules, "Rules");
                 tab(ui, Page::Data, "Data");
 
@@ -383,12 +580,14 @@ impl App {
                     }
                     ui.toggle_value(&mut self.dice.shown, "Dice");
                     if let Some(o) = &self.open {
-                        let changed = o.changed;
+                        let (changed, seated) = (o.changed, o.place.is_some());
                         if ui.button("Close").clicked() {
                             self.go(Next::Close, ctx);
                         }
                         let text = if changed { "Save" } else { "Saved" };
-                        if ui.add_enabled(changed, egui::Button::new(text)).clicked() {
+                        if seated {
+                            ui.label(RichText::new("Saves itself").color(p.dim));
+                        } else if ui.add_enabled(changed, egui::Button::new(text)).clicked() {
                             self.save();
                         }
                     }
@@ -467,6 +666,10 @@ impl App {
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         let p = self.prefs.theme.palette();
+        self.catch_up();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.keep(true);
+        }
         let changed = self.open.as_ref().is_some_and(|o| o.changed);
         if changed && !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -482,8 +685,17 @@ impl App {
         }
         self.top_bar(ctx, &p);
         if self.dice.shown {
-            self.dice.show(ctx, &p, self.open.as_mut(), &self.catalog);
+            let rolls = match &self.seat {
+                Seat::None => None,
+                Seat::Gm(g) => Some(lock(&g.table).rolls.clone()),
+                Seat::Play(g) => {
+                    let g = lock(&g.game);
+                    Some(g.view.as_ref().map_or(Vec::new(), |v| v.rolls.clone()))
+                }
+            };
+            self.dice.show(ctx, &p, self.open.as_mut(), &self.catalog, rolls.as_deref());
         }
+        self.share_rolls();
         let frame = egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(16, 12));
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| match self.page {
             Page::Roster => {
@@ -507,8 +719,11 @@ impl App {
                 }
                 None => self.page = Page::Roster,
             },
+            Page::Campaign => campaign::show(ui, &p, self),
             Page::Rules => {
-                let a = self.rules_ui.show(ui, &p, &mut self.library, self.open.as_ref());
+                // In a campaign the gamemaster chooses the rules for all.
+                let open = self.open.as_ref().filter(|o| o.place.is_none());
+                let a = self.rules_ui.show(ui, &p, &mut self.library, open);
                 if let Some(a) = a {
                     self.rules_action(a);
                 }
@@ -516,6 +731,11 @@ impl App {
             Page::Data => browser::show(ui, &p, &mut self.data, &self.catalog),
         });
         self.dialogs(ctx);
+        self.keep(false);
+        if !matches!(self.seat, Seat::None) {
+            // Also when nobody touches this computer.
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if self.prefs.scanlines {
             widgets::scanlines(ctx);
         }

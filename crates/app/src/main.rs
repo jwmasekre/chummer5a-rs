@@ -2,14 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod at_table;
 mod browser;
+mod campaign;
 mod dice_panel;
+mod fight;
 mod learn;
 mod life;
 mod making;
 mod market;
+mod play;
 mod roster;
 mod rules;
+mod seat;
 mod sheet;
 mod store;
 mod theme;

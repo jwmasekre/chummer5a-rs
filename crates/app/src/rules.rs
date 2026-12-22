@@ -519,7 +519,10 @@ impl State {
         }
         if own {
             if let Some(f) = library.file_of(&id) {
-                let text = format!("Everyone at the table needs this file: {}", f.display());
+                let text = format!(
+                    "In a campaign the players get this from you. Otherwise they need the file: {}",
+                    f.display()
+                );
                 ui.label(RichText::new(text).small().color(p.dim));
             }
         }

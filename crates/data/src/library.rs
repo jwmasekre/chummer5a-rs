@@ -292,6 +292,18 @@ impl Library {
         }
     }
 
+    /// Chummer's own rules and data with what a gamemaster sent, which is in
+    /// `dir`. The player's own rules of the same name do not get in the way.
+    pub fn for_game(&self, dir: &Path) -> Library {
+        let mut l = Library { base: self.base.clone(), ..Library::default() };
+        for (name, _) in &self.own {
+            l.forget(name);
+        }
+        l.add_packs(&dir.join("customdata"));
+        l.add_rules(&dir.join("settings"));
+        l
+    }
+
     /// The game data without custom data, and all rules.
     pub fn base(&self) -> &Catalog {
         &self.base

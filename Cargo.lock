@@ -696,6 +696,7 @@ dependencies = [
  "base64",
  "chummer_core",
  "chummer_data",
+ "chummer_net",
  "dirs",
  "eframe",
  "egui_kittest",
@@ -723,6 +724,17 @@ version = "0.1.0"
 dependencies = [
  "chummer_core",
  "rust_decimal",
+]
+
+[[package]]
+name = "chummer_net"
+version = "0.1.0"
+dependencies = [
+ "chummer_core",
+ "chummer_data",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 //! The dice roller at the side.
 
 use chummer_core::catalog::Catalog;
+use chummer_net::protocol::Rolled;
+
 use chummer_core::dice::{reroll_failures, roll, Glitch, Rng, Roll};
 use eframe::egui::{self, DragValue, RichText};
 
@@ -37,6 +39,10 @@ pub struct DicePanel {
     log: Vec<(String, Roll)>,
     /// Whether the newest roll can still get a Second Chance.
     second_chance: bool,
+    /// Whether the others at the table see the rolls.
+    pub open: bool,
+    /// Rolls the others have not seen yet.
+    pub news: Vec<(String, Roll)>,
 }
 
 impl Default for DicePanel {
@@ -50,6 +56,8 @@ impl Default for DicePanel {
             rng: Rng::from_entropy(),
             log: Vec::new(),
             second_chance: false,
+            open: true,
+            news: Vec::new(),
         }
     }
 }
@@ -70,11 +78,22 @@ impl DicePanel {
     }
 
     fn add(&mut self, name: String, roll: Roll) {
+        if self.open {
+            self.news.push((name.clone(), roll.clone()));
+        }
         self.log.insert(0, (name, roll));
         self.log.truncate(30);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, mut open: Option<&mut Open>, catalog: &Catalog) {
+    /// `table` has the rolls of everyone in a campaign, newest last.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        mut open: Option<&mut Open>,
+        catalog: &Catalog,
+        table: Option<&[Rolled]>,
+    ) {
         let frame = egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(12, 12));
         egui::SidePanel::right("dice").exact_width(310.0).resizable(false).frame(frame).show(ctx, |ui| {
             let edge = open.as_ref().map(|o| {
@@ -153,6 +172,21 @@ impl DicePanel {
             if let (true, Some(o)) = (spend_edge, open.as_mut()) {
                 let total = o.sheet.total("EDG");
                 o.edit(catalog, |ch| ch.set_edge_used(ch.edge_used() + 1, total));
+            }
+            if let Some(rolls) = table {
+                card(ui, p, "At the table", |ui| {
+                    ui.checkbox(&mut self.open, "The table sees my rolls");
+                    for r in rolls.iter().rev().take(8) {
+                        ui.horizontal_wrapped(|ui| {
+                            let color = [p.accent, p.warm, p.danger][usize::from(r.glitch.min(2))];
+                            ui.label(RichText::new(r.hits.to_string()).font(mono(17.0)).color(color));
+                            let glitch = ["", ", glitch", ", critical glitch"][usize::from(r.glitch.min(2))];
+                            ui.label(format!("{}: {}{glitch}", r.who, r.what)).on_hover_ui(|ui| {
+                                ui.horizontal_wrapped(|ui| r.dice.iter().for_each(|d| die(ui, p, *d)));
+                            });
+                        });
+                    }
+                });
             }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for (i, (name, r)) in self.log.iter().enumerate() {

@@ -9,9 +9,8 @@ repository as the reference until the rewrite covers it.
 | --- | --- |
 | `crates/core` | The rules. No files, no window. `compute(character, settings, catalog)` returns every derived number, each with the parts that add up to it. |
 | `crates/data` | Finds and loads `Chummer/data/*.xml`, custom data and rules, opens and saves `.chum5` files. |
+| `crates/net` | Campaigns, fights, and hosting them for players on other computers. |
 | `crates/app` | The window (egui). |
-
-Hosting will be a fourth crate, `crates/net`, as in the Fallout 2d20 app.
 
 - **`.chum5` stays the file format.** A character is kept as the whole XML
   tree, so anything the rewrite does not know about is written back unchanged.
@@ -93,8 +92,34 @@ The app reads `customdata` and `settings` folders in three places:
 3. next to the game data
 
 Rules are saved in the format of Chummer's `settings` folder, and characters
-refer to them by the file name, as in Chummer. Players need the same file, and
-the custom data it names.
+refer to them by the file name, as in Chummer. In a campaign the
+gamemaster's app sends the players the rules file and the custom data it names.
+
+## Campaigns
+
+A campaign is a folder in `campaigns` in the app's own folder. It has
+`campaign.json` and the runners as `.chum5` files, which are copies: the files
+they came from stay as they were. A player's side is in `games`. Removing either
+moves it to `removed`.
+
+* **Connection.** The host listens on TCP port 47631, and on UDP port 47630 for
+  players who look for games on the same network. Over the internet, players
+  need a VPN, or the TCP port forwarded. **Nothing is encrypted.** The join code
+  keeps strangers out, but whoever can read the traffic can read the code.
+* **What players get.** Their own runners, the rules and custom data, the
+  condition and combat numbers of the party, shared notes, rolls that are shared, and
+  the fight without hidden opponents and without the opponents' numbers.
+* **Changes at the same time.** If they concern different parts of the
+  character, both count. If not, the gamemaster's does, and the player's version
+  is kept in `set aside`.
+* **Changes between sessions** wait until the gamemaster accepts them, except
+  for characters still in creation.
+* **Rules.** Everyone in a campaign follows its rules. Characters in creation
+  can only join if the rules create characters the same way.
+
+`crates/net/tests/table.rs` runs a host and players over real connections, and
+`ui_tests.rs` does the same with two windows. It was not tried between two
+computers, or on Windows or macOS.
 
 ## Budget
 
@@ -149,7 +174,8 @@ of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 | Only offering what is in the books of the rules | Done |
 | Printing and export | To do |
 | Translations | To do |
-| Critter and spirit creation, GM dashboard, initiative tracker | To do |
+| GM dashboard, initiative tracker | Done, see below. Chummer has no hosting |
+| Critters and spirits as characters of their own | To do. In a fight they have the numbers from the game data |
 
 The program says so when an item has an effect it does not apply. Those are:
 `addparentweaponaccessory`, `choosegear`, `selectmodsfromcategory`, `skillsoft`,
@@ -175,4 +201,3 @@ cyberleg movement and carried weight encumbrance.
 ## Suggested order
 
 1. Printing and export.
-2. Hosting and campaign management.

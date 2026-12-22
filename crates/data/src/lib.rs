@@ -66,7 +66,7 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog, Error> {
     Ok(catalog)
 }
 
-fn read_xml(path: &Path) -> Result<Element, Error> {
+pub fn read_xml(path: &Path) -> Result<Element, Error> {
     let text = fs::read_to_string(path).map_err(|e| at(path)(&e))?;
     Element::parse(&text).map_err(|e| at(path)(&e))
 }
@@ -97,7 +97,8 @@ pub fn save_character(path: &Path, ch: &Character, keep_backup: bool) -> Result<
     write_whole(path, &ch.to_xml(), keep_backup)
 }
 
-fn write_whole(path: &Path, text: &str, keep_backup: bool) -> Result<(), Error> {
+/// Replaces a file in one go. With `keep_backup` the old one stays as `.bak`.
+pub fn write_whole(path: &Path, text: &str, keep_backup: bool) -> Result<(), Error> {
     let fail = |e: io::Error| at(path)(&e);
     let suffixed = |s: &str| {
         let mut name = path.file_name().unwrap_or_default().to_os_string();

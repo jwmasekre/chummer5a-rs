@@ -680,3 +680,226 @@ fn all_rules_can_be_looked_at() {
         assert!(!app(&mut h).rules_ui.unsaved(), "{id}");
     }
 }
+
+type Window = Harness<'static, Option<App>>;
+
+fn fresh(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("chummer-rs-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Draws windows until something is so.
+fn until(what: &str, windows: &mut [&mut Window], f: impl Fn(&mut [&mut Window]) -> bool) {
+    let start = std::time::Instant::now();
+    while !f(windows) {
+        assert!(start.elapsed().as_secs() < 30, "waited too long: {what}");
+        windows.iter_mut().for_each(|h| h.run_steps(1));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    windows.iter_mut().for_each(|h| h.run_steps(2));
+}
+
+fn shows(h: &Window, label: &str) -> bool {
+    h.query_all_by_label_contains(label).next().is_some()
+}
+
+/// The campaign of the window's gamemaster.
+fn campaign(h: &mut Window) -> chummer_net::campaign::Campaign {
+    match &app(h).seat {
+        crate::seat::Seat::Gm(g) => chummer_net::lock(&g.table).campaign.clone(),
+        _ => panic!("no campaign is open"),
+    }
+}
+
+/// Adds a copy of a character file to the campaign.
+fn enlist(h: &mut Window, file: &str) -> String {
+    let ch = chummer_data::load_character(&fixtures().join(file)).unwrap();
+    let crate::seat::Seat::Gm(g) = &app(h).seat else { panic!("no campaign is open") };
+    let mut t = chummer_net::lock(&g.table);
+    let mut ch = ch;
+    chummer_net::campaign::fit(&mut ch, t.rules.as_ref().unwrap()).unwrap();
+    let id = t.campaign.add(None, &ch, None).unwrap().0;
+    drop(t);
+    h.run_steps(3);
+    id
+}
+
+fn found(h: &mut Window, name: &str) {
+    click(h, "Campaign");
+    write(h, "Campaign name", name);
+    click(h, "Create campaign");
+}
+
+#[test]
+fn a_gamemaster_runs_a_campaign() {
+    use chummer_core::character::{Character, Currency, Track};
+    let dir = fresh("gm");
+    let mut h = window_in(None, Some(&dir));
+    found(&mut h, "Seattle Nights");
+    let id = enlist(&mut h, "Munin_Career.chum5");
+    let runner = |h: &mut Window| Character::parse(&campaign(h).text(&id).unwrap()).unwrap();
+    let had = runner(&mut h);
+
+    // Damage and rewards from the party page.
+    click(&mut h, "Stun of Munin box 3");
+    assert_eq!(runner(&mut h).filled(Track::Stun), 3);
+    app(&mut h).campaign_ui.gm.reward(6, 5_000, "Datasteal");
+    h.run_steps(2);
+    click(&mut h, "Hand out");
+    let now = runner(&mut h);
+    assert_eq!(now.balance(Currency::Karma) - had.balance(Currency::Karma), 6.into());
+    assert_eq!(now.balance(Currency::Nuyen) - had.balance(Currency::Nuyen), 5_000.into());
+    assert!(now.items("expenses", "expense").any(|e| e.text("reason") == "Datasteal"));
+
+    // The sheet saves itself, and shows what happens at the table.
+    click(&mut h, "Open Munin");
+    assert_eq!(app(&mut h).page, Page::Sheet);
+    assert!(h.query_by_label("Save").is_none());
+    let before = app(&mut h).open.as_ref().unwrap().ch.edge_used();
+    click(&mut h, "Spend");
+    until("the edge", &mut [&mut h], |h| runner(h[0]).edge_used() == before + 1);
+    click(&mut h, "Campaign");
+    click(&mut h, "Stun of Munin box 5");
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert_eq!((o.ch.filled(Track::Stun), o.ch.edge_used(), o.changed), (5, before + 1, false));
+
+    // A fight.
+    click(&mut h, "Cast");
+    click(&mut h, "New person");
+    click(&mut h, "Fight");
+    click(&mut h, "Start a fight");
+    click(&mut h, "Add Ganger");
+    write(&mut h, "Find a critter or spirit", "spirit of air");
+    click(&mut h, "Add Spirit of Air");
+    click(&mut h, "Roll for everyone");
+    click(&mut h, "Begin");
+    let f = campaign(&mut h).fight.unwrap();
+    assert_eq!((f.turn, f.pass, f.actors.len()), (1, 1, 3));
+    assert!(f.up.is_some() && f.waiting().is_empty());
+    click(&mut h, "Ganger takes Physical");
+    click(&mut h, "Munin takes Physical");
+    let hurt = runner(&mut h).filled(Track::Physical);
+    assert_eq!(hurt, had.filled(Track::Physical) + 1);
+    let f = campaign(&mut h).fight.unwrap();
+    assert_eq!(f.actors.iter().map(|a| a.filled[0]).collect::<Vec<_>>(), [hurt, 1, 0]);
+    for _ in 0..12 {
+        if campaign(&mut h).fight.unwrap().turn == 1 {
+            click(&mut h, "Next");
+        }
+    }
+    assert_eq!(campaign(&mut h).fight.unwrap().turn, 2);
+    click(&mut h, "End…");
+    click(&mut h, "Yes, end it");
+    assert!(campaign(&mut h).fight.is_none());
+
+    // Notes, and everything is there the next time.
+    click(&mut h, "Journal");
+    click(&mut h, "New note");
+    write(&mut h, "Text of Note 1", "Johnson lies");
+    click(&mut h, "Close campaign");
+    assert!(app(&mut h).open.is_none());
+    let mut h = window_in(None, Some(&dir));
+    click(&mut h, "Campaign");
+    click(&mut h, "Seattle Nights");
+    let c = campaign(&mut h);
+    assert_eq!((c.journal[0].text.as_str(), c.runners.len(), c.cast.len()), ("Johnson lies", 1, 1));
+    click(&mut h, "Players and rules");
+    click(&mut h, "Remove campaign…");
+    click(&mut h, "Yes, remove it");
+    assert!(h.query_by_label("Seattle Nights").is_none());
+    assert!(dir.join("removed/Seattle Nights/campaign.json").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_table_with_two_computers() {
+    use chummer_core::character::{Character, Track};
+    let dir = fresh("table");
+    let mut gm = window_in(None, Some(&dir.join("gm")));
+    found(&mut gm, "Redmond");
+    click(&mut gm, "Players and rules");
+    app(&mut gm).campaign_ui.gm.use_ports(0, 0);
+    gm.run_steps(1);
+    click(&mut gm, "Start hosting");
+    let port = match &app(&mut gm).seat {
+        crate::seat::Seat::Gm(g) => g.host.as_ref().unwrap().port,
+        _ => unreachable!(),
+    };
+
+    let own = copy("Munin_Career.chum5", "table-own");
+    let mut pl = window_in(Some(&own), Some(&dir.join("player")));
+    click(&mut pl, "Campaign");
+    write(&mut pl, "Or at this address", &format!("127.0.0.1:{port}"));
+    click(&mut pl, "Ask there");
+    until("the campaign", &mut [&mut pl, &mut gm], |w| shows(w[0], "Redmond, hosted by"));
+    click(&mut pl, "Redmond, hosted by The gamemaster");
+    write(&mut pl, "Your name", "Ann");
+    let code = campaign(&mut gm).code;
+    write(&mut pl, "Join code", &code);
+    click(&mut pl, "Join");
+    until("a connection", &mut [&mut pl, &mut gm], |w| shows(w[0], "Connected") && shows(w[0], "Copy Munin"));
+
+    // The player brings a runner. The original stays as it was.
+    click(&mut pl, "Copy Munin");
+    until("the runner", &mut [&mut pl, &mut gm], |w| campaign(w[1]).runners.len() == 1);
+    assert_eq!(app(&mut pl).page, Page::Sheet);
+    let c = campaign(&mut gm);
+    let id = c.runners[0].id.clone();
+    assert_eq!(c.player_of(&c.runners[0]), "Ann");
+    let old = std::fs::read(fixtures().join("Munin_Career.chum5")).unwrap();
+    assert_eq!(std::fs::read(own).unwrap(), old);
+
+    // What the player does shows at the gamemaster's, and the other way.
+    let text = |h: &mut Window| Character::parse(&campaign(h).text(&id).unwrap()).unwrap();
+    let used = text(&mut gm).edge_used();
+    click(&mut pl, "Spend");
+    until("the edge", &mut [&mut pl, &mut gm], |w| text(w[1]).edge_used() == used + 1);
+    click(&mut gm, "Party");
+    click(&mut gm, "Stun of Munin box 4");
+    until("the damage", &mut [&mut pl, &mut gm], |w| {
+        app(w[0]).open.as_ref().unwrap().ch.filled(Track::Stun) == 4
+    });
+    assert_eq!(app(&mut pl).open.as_ref().unwrap().ch.edge_used(), used + 1);
+
+    // Initiative, and dice for all to see.
+    click(&mut gm, "Fight");
+    click(&mut gm, "Start a fight");
+    click(&mut pl, "Campaign");
+    until("the fight", &mut [&mut pl, &mut gm], |w| shows(w[0], "Roll initiative for Munin"));
+    click(&mut pl, "Roll initiative for Munin");
+    until("the initiative", &mut [&mut pl, &mut gm], |w| {
+        campaign(w[1]).fight.unwrap().actors[0].score.is_some()
+    });
+    click(&mut pl, "Roll 6 dice");
+    until("the roll", &mut [&mut pl, &mut gm], |w| shows(w[1], "Munin (Ann): Dice"));
+
+    // The gamemaster stops, and the player goes on alone.
+    click(&mut gm, "Players and rules");
+    click(&mut gm, "Stop hosting");
+    until("the loss", &mut [&mut pl, &mut gm], |w| !shows(w[0], "Connected"));
+    click(&mut pl, "Leave the table");
+    click(&mut pl, "Redmond");
+    click(&mut pl, "Munin");
+    click(&mut pl, "Stun box 6");
+    click(&mut pl, "Close");
+    assert_eq!(app(&mut pl).page, Page::Campaign);
+
+    // Next time the gamemaster looks at that first.
+    click(&mut gm, "Start hosting");
+    let port = match &app(&mut gm).seat {
+        crate::seat::Seat::Gm(g) => g.host.as_ref().unwrap().port,
+        _ => unreachable!(),
+    };
+    if let crate::seat::Seat::Play(g) = &app(&mut pl).seat {
+        chummer_net::lock(&g.game).address = format!("127.0.0.1:{port}");
+    }
+    click(&mut pl, "Connect");
+    until("the offer", &mut [&mut pl, &mut gm], |w| shows(w[1], "Accept changes to Munin"));
+    assert_eq!(text(&mut gm).filled(Track::Stun), 4);
+    click(&mut gm, "Accept changes to Munin");
+    assert_eq!(text(&mut gm).filled(Track::Stun), 6);
+    until("the answer", &mut [&mut pl, &mut gm], |w| shows(w[0], "accepted your changes"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

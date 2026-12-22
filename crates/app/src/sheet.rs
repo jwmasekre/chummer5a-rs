@@ -608,6 +608,13 @@ fn overview(
     qualities(ui, p, o, acts);
 }
 
+/// A button with a name for screen readers and tests.
+pub fn named(ui: &mut Ui, text: &str, name: String, on: bool) -> egui::Response {
+    let r = ui.add_enabled(on, egui::Button::new(text));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, &name));
+    r
+}
+
 /// A small button with a name for screen readers and tests.
 pub fn little(ui: &mut Ui, text: &str, name: String, on: bool) -> egui::Response {
     let r = ui.add_enabled(on, egui::Button::new(RichText::new(text).font(mono(13.0))).small());

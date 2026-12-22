@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 chummer_core = { path = "../core" }
 chummer_data = { path = "../data" }
+chummer_net = { path = "../net" }
 base64 = "0.22"
 dirs = "5"
 eframe = { version = "0.31", features = ["glow"] }

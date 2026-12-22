@@ -32,6 +32,8 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+const MAX_DEPTH: usize = 200;
+
 fn err(e: impl std::fmt::Display) -> ParseError {
     ParseError(e.to_string())
 }
@@ -64,6 +66,11 @@ impl Element {
                         e.attrs.push((String::from_utf8_lossy(a.key.as_ref()).into_owned(), value));
                     }
                     if matches!(event, Event::Start(_)) {
+                        // Files come over the network too, and the tree is
+                        // walked by functions that call themselves.
+                        if stack.len() >= MAX_DEPTH {
+                            return Err(err("the elements are nested too deep"));
+                        }
                         stack.push(e);
                     } else {
                         close(e, &mut stack, &mut root)?;
@@ -246,6 +253,12 @@ fn close(mut e: Element, stack: &mut [Element], root: &mut Option<Element>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endless_nesting_is_refused() {
+        assert!(Element::parse(&"<a>".repeat(500_000)).unwrap_err().0.contains("nested"));
+        assert!(Element::parse(&format!("{}{}", "<a>".repeat(150), "</a>".repeat(150))).is_ok());
+    }
 
     #[test]
     fn round_trip_keeps_text_entities_and_attributes() {
