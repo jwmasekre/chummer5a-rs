@@ -102,8 +102,8 @@ fn gutters(pieces: &[&Piece], width: f32) -> Vec<(f32, f32)> {
     let last = cover.iter().rposition(|c| *c > few).unwrap_or(first);
     let mut out: Vec<(f32, f32)> = Vec::new();
     let (mut start, mut edge) = (None, first);
-    for x in first..=last {
-        match (cover[x] <= few, start) {
+    for (x, c) in cover.iter().enumerate().take(last + 1).skip(first) {
+        match (*c <= few, start) {
             (true, None) => start = Some(x),
             (false, Some(s)) => {
                 start = None;

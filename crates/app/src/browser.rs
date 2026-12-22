@@ -64,6 +64,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, st: &mut State, catalog: &Catalog) {
         let found: Vec<&Element> = catalog
             .list(doc, list)
             .filter(|e| e.child("hide").is_none())
+            .filter(|e| list != "metatypes" || !catalog.hides_book(e.text("source")))
             .filter(|e| {
                 let text = format!("{} {} {}", e.text("name"), e.text("category"), e.text("source"));
                 let text = text.to_lowercase();

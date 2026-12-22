@@ -84,14 +84,14 @@ pub fn choose_rules(ui: &mut Ui, p: &Palette, library: &Library, now: &str) -> O
                     if ui.selectable_label(id == now, r.text("name").trim()).clicked() {
                         out = Some(id.to_string());
                     }
-                    books_at_right(ui, p, r);
+                    books_at_right(ui, p, r, library.base());
                 });
             }
         });
     let l = ui.label("Rules");
     r.response.labelled_by(l.id);
     if let Some(r) = library.rules(now) {
-        books_at_right(ui, p, r);
+        books_at_right(ui, p, r, library.base());
     }
     out
 }

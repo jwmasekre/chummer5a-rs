@@ -994,3 +994,37 @@ fn a_quality_is_read_about() {
     assert!(page.contains("core.pdf#page=4"), "{page}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Without the German-only books their things are not offered, and nothing
+/// changes for a character.
+#[test]
+fn german_books_can_be_hidden() {
+    let dir = fresh("german");
+    let mut h = window_in(Some(&fixtures().join("Barrett.chum5")), Some(&dir));
+    let of = |h: &mut Window, doc: &str, list: &str| {
+        let all = app(h).catalog.list(doc, list).filter(|e| e.child("hide").is_none());
+        all.count()
+    };
+    let (books, gear) = (of(&mut h, "books", "books"), of(&mut h, "gear", "gears"));
+    let armor = |h: &mut Window| app(h).open.as_ref().unwrap().sheet.armor.value;
+    let before = armor(&mut h);
+    click(&mut h, "Display");
+    click(&mut h, "German-only sources");
+    assert_eq!(of(&mut h, "books", "books"), books - 18);
+    assert!(of(&mut h, "gear", "gears") < gear - 200);
+    let c = &app(&mut h).catalog;
+    let offered = c.list("gear", "gears").filter(|e| e.child("hide").is_none());
+    assert_eq!(offered.filter(|e| c.hides_book(e.text("source"))).count(), 0);
+    assert_eq!(armor(&mut h), before);
+    click(&mut h, "Library");
+    click(&mut h, "Also show the ones that are not");
+    assert!(shows(&h, "of 45 are here") && !shows(&h, "German-Only"));
+    click(&mut h, "Data");
+    click(&mut h, "Metatypes");
+    assert!(!shows(&h, "Phocine"));
+    // And back. The menu is still open.
+    click(&mut h, "German-only sources");
+    assert_eq!(of(&mut h, "gear", "gears"), gear);
+    assert!(shows(&h, "Phocine"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

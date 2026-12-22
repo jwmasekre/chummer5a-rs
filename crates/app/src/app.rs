@@ -217,10 +217,15 @@ pub struct App {
     pub books_ui: books::State,
 }
 
-fn read_library(home: Option<&Path>, others: &[PathBuf]) -> Result<Library, String> {
+fn read_library(home: Option<&Path>, prefs: &Prefs) -> Result<Library, String> {
     let data = chummer_data::find_data_dir()
         .ok_or("The game data is missing: put Chummer's data folder next to the program.")?;
-    Library::open(&data, home, others).map_err(|e| format!("The game data did not load. {e}"))
+    let library = Library::open(&data, home, &prefs.custom);
+    let mut library = library.map_err(|e| format!("The game data did not load. {e}"))?;
+    if !prefs.german {
+        library.hide_german();
+    }
+    Ok(library)
 }
 
 impl App {
@@ -230,7 +235,7 @@ impl App {
         let mut error = None;
         // Tests have theirs in the folder with the characters.
         let home = if keep_prefs { store::home() } else { prefs.folder.clone() };
-        let library = read_library(home.as_deref(), &prefs.custom).unwrap_or_else(|e| {
+        let library = read_library(home.as_deref(), &prefs).unwrap_or_else(|e| {
             error = Some(e);
             Library::default()
         });
@@ -304,7 +309,7 @@ impl App {
     }
 
     fn read_again(&mut self) {
-        match read_library(self.home.as_deref(), &self.prefs.custom) {
+        match read_library(self.home.as_deref(), &self.prefs) {
             Ok(l) => {
                 self.library = l;
                 if let Seat::Play(p) = &mut self.seat {
@@ -589,7 +594,14 @@ impl App {
                         ui.separator();
                         ui.checkbox(&mut self.prefs.scanlines, "Scanlines");
                         ui.checkbox(&mut self.prefs.motion, "Moving backgrounds");
+                        ui.separator();
+                        ui.checkbox(&mut self.prefs.german, "German-only sources").on_hover_text(
+                            "Offer what is from books that only came out in German. What a character already has stays either way",
+                        );
                     });
+                    if self.prefs.german != before.german {
+                        self.read_again();
+                    }
                     if self.prefs != before {
                         theme::apply(ctx, &self.prefs.theme.palette());
                         self.store_prefs();

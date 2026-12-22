@@ -381,6 +381,7 @@ fn list(ui: &mut Ui, p: &Palette, app: &mut App) {
     let mut all: Vec<(String, String)> = app
         .catalog
         .list("books", "books")
+        .filter(|b| b.child("hide").is_none() || books.contains_key(b.text("code")))
         .map(|b| (b.text("code").to_string(), b.text("name").to_string()))
         .collect();
     all.sort_by(|a, b| a.1.cmp(&b.1));

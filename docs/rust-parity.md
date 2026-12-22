@@ -143,6 +143,10 @@ layouts to be read badly. Scanned books without text cannot be read. In
 is found: the page in the book, what to add to get the page in the file, and
 the name.
 
+"Display", "German-only sources" stops offering what is from the 18 books that
+only came out in German. It changes what can be picked, not the rules: what a
+character has of it stays.
+
 ## Printing and export
 
 `print.rs` in `crates/core` builds the XML that Chummer gives to its character

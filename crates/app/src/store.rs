@@ -21,6 +21,8 @@ pub struct Prefs {
     /// The player's own rulebooks, and where they were found.
     pub books: Books,
     pub books_folder: Option<PathBuf>,
+    /// Whether to offer what is from books that only came out in German.
+    pub german: bool,
 }
 
 impl Default for Prefs {
@@ -33,6 +35,7 @@ impl Default for Prefs {
             custom: Vec::new(),
             books: Books::new(),
             books_folder: None,
+            german: true,
         }
     }
 }

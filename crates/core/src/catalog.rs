@@ -51,6 +51,11 @@ impl Catalog {
         self.docs.get(doc).and_then(|d| d.child(list)).into_iter().flat_map(Element::children)
     }
 
+    /// Whether a book is one that nothing is to be offered from.
+    pub fn hides_book(&self, code: &str) -> bool {
+        self.list("books", "books").any(|b| b.text("code") == code.trim() && b.child("hide").is_some())
+    }
+
     pub fn by_id<'a>(&'a self, doc: &str, list: &str, id: &str) -> Option<&'a Element> {
         if id.is_empty() {
             return None;

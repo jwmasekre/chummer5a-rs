@@ -22,9 +22,10 @@ use crate::widgets::{card, nothing, tile, tile_size};
 pub const STANDARD: &str = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
 
 /// How many books some rules allow.
-fn sourcebooks(rules: &Element) -> String {
+fn sourcebooks(rules: &Element, catalog: &Catalog) -> String {
     let books = rules.child("books").into_iter().flat_map(|b| b.named("book"));
-    let mut all: Vec<&str> = books.map(|b| b.own_text().trim()).filter(|b| !b.is_empty()).collect();
+    let mut all: Vec<&str> =
+        books.map(|b| b.own_text().trim()).filter(|b| !b.is_empty() && !catalog.hides_book(b)).collect();
     all.sort_unstable();
     all.dedup();
     match all.len() {
@@ -34,10 +35,10 @@ fn sourcebooks(rules: &Element) -> String {
 }
 
 /// The same, at the right end of a line.
-pub fn books_at_right(ui: &mut Ui, p: &Palette, rules: &Element) {
+pub fn books_at_right(ui: &mut Ui, p: &Palette, rules: &Element, catalog: &Catalog) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(8.0);
-        ui.label(RichText::new(sourcebooks(rules)).small().color(p.dim));
+        ui.label(RichText::new(sourcebooks(rules, catalog)).small().color(p.dim));
     });
 }
 
@@ -87,7 +88,7 @@ impl Newcomer {
                             s.text("buildpoints")
                         );
                         ui.label(RichText::new(what).small().color(p.dim));
-                        books_at_right(ui, p, s);
+                        books_at_right(ui, p, s, catalog);
                     });
                 }
             });
@@ -218,9 +219,11 @@ fn origin(ui: &mut Ui, p: &Palette, m: &mut Making, o: &Open, catalog: &Catalog,
             ui,
             |ui| {
                 for a in all.iter().filter(|a| a.name().to_lowercase().contains(&words)) {
+                    let on = id(Some(a.metatype)) == draft.metatype && id(a.metavariant) == draft.metavariant;
+                    if !on && catalog.hides_book(a.metatype.text("source")) {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
-                        let on =
-                            id(Some(a.metatype)) == draft.metatype && id(a.metavariant) == draft.metavariant;
                         if ui.selectable_label(on, a.name()).clicked() {
                             draft.metatype = id(Some(a.metatype));
                             draft.metavariant = id(a.metavariant);

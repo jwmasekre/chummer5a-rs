@@ -398,7 +398,7 @@ impl State {
                                 self.selected = id.into();
                                 self.notice = None;
                             }
-                            books_at_right(ui, p, r);
+                            books_at_right(ui, p, r, library.base());
                         });
                     }
                     ui.add_space(8.0);
@@ -558,7 +558,7 @@ impl State {
 
     fn pick_books(&mut self, ui: &mut Ui, p: &Palette, e: &mut Element, library: &Library) {
         let on: Vec<String> = packs(e).into_iter().filter(|x| x.1).map(|x| x.0).collect();
-        let key = on.join("\n");
+        let key = format!("{} {}", library.hides_german(), on.join("\n"));
         if self.books.as_ref().is_none_or(|b| b.0 != key) {
             let (catalog, _) = library.with_packs(on.iter().map(String::as_str));
             let all = catalog.list("books", "books").filter(|b| b.child("hide").is_none());
@@ -580,7 +580,9 @@ impl State {
                 let there = all.iter().filter(|b| used.contains(&b[0])).count();
                 ui.label(format!("{there} of {}. What is in the others is not offered.", all.len()));
                 if ui.button("All").clicked() {
-                    used = all.iter().map(|b| b[0].clone()).collect();
+                    // Those that are not shown stay as they are.
+                    used.retain(|u| !all.iter().any(|b| b[0] == *u));
+                    used.extend(all.iter().map(|b| b[0].clone()));
                 }
                 if ui.button("Only the core rules").clicked() {
                     used = vec!["SR5".into()];

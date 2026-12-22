@@ -194,6 +194,8 @@ pub struct Library {
     own: Vec<(String, PathBuf)>,
     /// Where new rules go.
     home: Option<PathBuf>,
+    /// Whether what only came out in German is not offered.
+    no_german: bool,
     /// Things that did not load.
     pub problems: Vec<String>,
 }
@@ -299,9 +301,43 @@ impl Library {
         for (name, _) in &self.own {
             l.forget(name);
         }
+        l.no_german = self.no_german;
         l.add_packs(&dir.join("customdata"));
         l.add_rules(&dir.join("settings"));
         l
+    }
+
+    /// Stops offering what is from books that only came out in German. What
+    /// a character has of it stays as it is.
+    pub fn hide_german(&mut self) {
+        self.no_german = true;
+        let only = |b: &Element| b.text("name").contains("(German-Only)");
+        let books: Vec<String> = self
+            .base
+            .list("books", "books")
+            .filter(|b| only(b))
+            .map(|b| b.text("code").to_string())
+            .collect();
+        let names: Vec<String> = self.base.names().map(str::to_string).collect();
+        // The rules look up the metatype of a character among those they
+        // offer, so the page where one is chosen leaves these out itself.
+        for name in names.iter().filter(|n| *n != "metatypes") {
+            let from = if name == "books" { "code" } else { "source" };
+            let german = |e: &Element| books.iter().any(|b| b == e.text(from).trim());
+            let Some(doc) = self.base.doc(name) else { continue };
+            if !doc.children().flat_map(Element::children).any(german) {
+                continue;
+            }
+            for list in self.base.doc_mut(name).into_iter().flat_map(Element::children_mut) {
+                for e in list.children_mut().filter(|e| german(e)) {
+                    e.child_or_add("hide");
+                }
+            }
+        }
+    }
+
+    pub fn hides_german(&self) -> bool {
+        self.no_german
     }
 
     /// The game data without custom data, and all rules.
