@@ -1,0 +1,12 @@
+[package]
+name = "chummer_books"
+description = "Finds the player's own rulebooks (PDF) and what they say about something"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chummer_core = { path = "../core" }
+# legacy-crypto: shops sell PDFs with old encryption and no password
+pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
+serde = { version = "1", features = ["derive"] }

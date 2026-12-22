@@ -9,6 +9,7 @@ repository as the reference until the rewrite covers it.
 | --- | --- |
 | `crates/core` | The rules. No files, no window. `compute(character, settings, catalog)` returns every derived number, each with the parts that add up to it. |
 | `crates/data` | Finds and loads `Chummer/data/*.xml`, custom data and rules, opens and saves `.chum5` files. |
+| `crates/books` | Finds the player's own rulebooks (PDF) and reads pages from them, in the background. |
 | `crates/net` | Campaigns, fights, and hosting them for players on other computers. |
 | `crates/app` | The window (egui). |
 
@@ -121,6 +122,27 @@ moves it to `removed`.
 `ui_tests.rs` does the same with two windows. It was not tried between two
 computers, or on Windows or macOS.
 
+## Descriptions
+
+Chummer's data has names, numbers and page references, but no descriptions. The
+app reads them from the player's own PDF rulebooks instead, as Chummer does.
+
+- "Library" looks through a folder and knows each book by sentences that
+  Chummer has for this (`matches` in `books.xml`), or by its file name. Books
+  can also be chosen by hand, and the place of page 1 corrected.
+- `passage.rs` in `crates/core` finds the heading on the page and what is under
+  it, across columns and onto the next page. No text is stored.
+- "Open the book" writes a small page, `open book.html`, that sends the browser
+  to the PDF at the right page.
+- `effects.rs` says in plain words what an entry's bonuses do, and says so when
+  some of them have no words yet.
+
+The tests use a made-up book. Real ones were not available, so expect some
+layouts to be read badly. Scanned books without text cannot be read. In
+`crates/books`, `cargo run --example look -- file.pdf 72 -4 Aptitude` shows what
+is found: the page in the book, what to add to get the page in the file, and
+the name.
+
 ## Printing and export
 
 `print.rs` in `crates/core` builds the XML that Chummer gives to its character
@@ -188,6 +210,7 @@ of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 | Custom data (`override_`, `custom_`, `amend_`) | Done. Downloading new versions of packs is not |
 | Settings editor, player-made settings | Done, except the options listed on the page under "Not in this app yet" |
 | Only offering what is in the books of the rules | Done |
+| Descriptions from the player's own rulebooks | Done, see below, only tried with made-up books |
 | Printing and export | Done, see below, except Chummer's own sheet designs, Squad Manager and sheets in other languages |
 | Translations | To do |
 | GM dashboard, initiative tracker | Done, see below. Chummer has no hosting |

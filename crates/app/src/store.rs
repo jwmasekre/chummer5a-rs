@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use chummer_books::Books;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemeId;
@@ -17,11 +18,22 @@ pub struct Prefs {
     pub folder: Option<PathBuf>,
     /// Where else to look for custom data and rules.
     pub custom: Vec<PathBuf>,
+    /// The player's own rulebooks, and where they were found.
+    pub books: Books,
+    pub books_folder: Option<PathBuf>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemeId::default(), scanlines: true, motion: true, folder: None, custom: Vec::new() }
+        Prefs {
+            theme: ThemeId::default(),
+            scanlines: true,
+            motion: true,
+            folder: None,
+            custom: Vec::new(),
+            books: Books::new(),
+            books_folder: None,
+        }
     }
 }
 

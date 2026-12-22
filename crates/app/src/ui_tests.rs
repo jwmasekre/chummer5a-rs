@@ -950,3 +950,47 @@ fn rules_say_how_many_books_they_allow() {
     assert_eq!(full.len(), 4);
     assert!(one.iter().chain(&full).all(|x| (x - full[0]).abs() < 1.0));
 }
+
+/// The character finds its text in a book of the player.
+#[test]
+fn a_quality_is_read_about() {
+    let dir = fresh("books");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../books/tests/book.pdf"),
+        dir.join("core.pdf"),
+    )
+    .unwrap();
+    let mut h = window_in(Some(&fixtures().join("Barrett.chum5")), Some(&dir));
+    // Without the book there is a way to add it.
+    turn(&mut h, Tab::Overview);
+    click(&mut h, "Gain a quality");
+    write(&mut h, "Find", "aptitude");
+    click(&mut h, "Aptitude");
+    click(&mut h, "Choose your books");
+    assert!(app(&mut h).page == Page::Books);
+    let ctx = h.ctx.clone();
+    app(&mut h).look_for_books(&ctx, &dir);
+    until("the search", &mut [&mut h], |h| !app(h[0]).prefs.books.is_empty());
+    assert_eq!(app(&mut h).prefs.books["SR5"].offset, -5);
+
+    // The test book has it on another page than the real one.
+    app(&mut h)
+        .catalog
+        .doc_mut("qualities")
+        .unwrap()
+        .child_mut("qualities")
+        .unwrap()
+        .children_mut()
+        .for_each(|q| {
+            if q.text("name") == "Aptitude" {
+                q.set("page", "9");
+            }
+        });
+    click(&mut h, "Data");
+    click(&mut h, "Aptitude");
+    until("the text", &mut [&mut h], |h| shows(h[0], "COST: 14 KARMA"));
+    click(&mut h, "Open the book at page 9");
+    let page = std::fs::read_to_string(dir.join("open book.html")).unwrap();
+    assert!(page.contains("core.pdf#page=4"), "{page}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

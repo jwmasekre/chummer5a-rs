@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/data", "crates/net", "crates/app"]
+members = ["crates/core", "crates/data", "crates/books", "crates/net", "crates/app"]
 resolver = "2"
 
 [workspace.package]
@@ -18,3 +18,11 @@ strip = true
 # The rules are worked out again thousands of times by the tests.
 [profile.dev.package.chummer_core]
 opt-level = 2
+
+# Two large crates that take minutes to optimize fully. The second only comes
+# along with the first and is not used.
+[profile.dev.package.pdf_oxide]
+opt-level = 1
+
+[profile.dev.package.office_oxide]
+opt-level = 0

@@ -214,6 +214,11 @@ impl Learn {
             .collect();
         ui.label(facts.join(" · "));
         ui.label(RichText::new(format!("{} {}", e.text("source"), e.text("page"))).small().color(p.dim));
+        egui::ScrollArea::vertical()
+            .id_salt("book")
+            .max_height(170.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| crate::books::passage(ui, p, e));
         let settings = o.settings.clone();
         let problems = Rules::new(&settings, catalog).problems(&o.ch, e, None, "");
         if !problems.is_empty() {

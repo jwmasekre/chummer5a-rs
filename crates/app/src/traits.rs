@@ -14,6 +14,7 @@ use eframe::egui::{self, RichText, Ui};
 use rust_decimal::Decimal;
 
 use crate::app::Open;
+use crate::books;
 use crate::market::changes;
 use crate::sheet::{money, Notice};
 use crate::theme::{heading, mono, strong, Palette};
@@ -303,6 +304,7 @@ impl Picker {
         let kind =
             if self.pick == Pick::Quality { format!("{}, ", data.text("category")) } else { String::new() };
         ui.label(RichText::new(format!("{kind}{book} {}", data.text("page"))).color(p.dim));
+        books::effects(ui, p, catalog, data);
         if self.pick == Pick::Power {
             let each = points_each(data).normalize();
             let per = if data.flag("levels") { " for each level" } else { "" };
@@ -414,6 +416,7 @@ impl Picker {
         } else if !self.done.is_empty() {
             ui.label(RichText::new(&self.done).color(p.accent));
         }
+        books::passage(ui, p, data);
     }
 }
 

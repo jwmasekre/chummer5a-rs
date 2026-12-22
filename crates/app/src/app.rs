@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use chummer_books::Shelf;
 use chummer_core::catalog::Catalog;
 use chummer_core::character::{Character, Currency};
 use chummer_core::create::follow;
@@ -20,7 +21,7 @@ use crate::roster::Roster;
 use crate::seat::{Place, Seat};
 use crate::store::{self, Prefs};
 use crate::theme::{self, heading, strong, Palette, ThemeId};
-use crate::{browser, campaign, print, rules, sheet, widgets};
+use crate::{books, browser, campaign, print, rules, sheet, widgets};
 use chummer_net::lock;
 use chummer_net::protocol::Rolled;
 
@@ -31,6 +32,7 @@ pub enum Page {
     Campaign,
     Rules,
     Data,
+    Books,
 }
 
 /// An open character.
@@ -211,6 +213,8 @@ pub struct App {
     pub campaign_ui: campaign::State,
     pub seat: Seat,
     pub print_ui: print::State,
+    pub shelf: Shelf,
+    pub books_ui: books::State,
 }
 
 fn read_library(home: Option<&Path>, others: &[PathBuf]) -> Result<Library, String> {
@@ -230,6 +234,8 @@ impl App {
             error = Some(e);
             Library::default()
         });
+        let again = ctx.clone();
+        let shelf = Shelf::new(prefs.books.clone(), move || again.request_repaint());
         let mut roster = Roster::default();
         if let Some(dir) = &prefs.folder {
             roster.scan(dir, ctx);
@@ -254,6 +260,8 @@ impl App {
             campaign_ui: Default::default(),
             seat: Seat::None,
             print_ui: print::State::default(),
+            shelf,
+            books_ui: books::State::default(),
         }
     }
 
@@ -570,6 +578,7 @@ impl App {
                 tab(ui, Page::Campaign, "Campaign");
                 tab(ui, Page::Rules, "Rules");
                 tab(ui, Page::Data, "Data");
+                tab(ui, Page::Books, "Library");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let before = self.prefs.clone();
@@ -611,7 +620,12 @@ impl App {
         self.keep_prefs
     }
 
-    fn store_prefs(&mut self) {
+    pub fn show_books(&mut self) {
+        self.sheet_ui.close_windows();
+        self.page = Page::Books;
+    }
+
+    pub fn store_prefs(&mut self) {
         if self.keep_prefs {
             if let Err(e) = self.prefs.save() {
                 self.error = Some(format!("Your preferences were not saved: {e}"));
@@ -699,6 +713,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
             self.save();
         }
+        books::hand_out(ctx, &self.shelf);
         self.top_bar(ctx, &p);
         if self.dice.shown {
             let rolls = match &self.seat {
@@ -745,7 +760,9 @@ impl App {
                 }
             }
             Page::Data => browser::show(ui, &p, &mut self.data, &self.catalog),
+            Page::Books => books::show(ui, &p, self),
         });
+        self.reading(ctx, &p);
         self.dialogs(ctx);
         self.keep(false);
         if !matches!(self.seat, Seat::None) {

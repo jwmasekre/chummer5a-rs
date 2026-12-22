@@ -10,6 +10,7 @@ name = "chummer-rs"
 path = "src/main.rs"
 
 [dependencies]
+chummer_books = { path = "../books" }
 chummer_core = { path = "../core" }
 chummer_data = { path = "../data" }
 chummer_net = { path = "../net" }

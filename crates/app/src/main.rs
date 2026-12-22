@@ -3,6 +3,7 @@
 
 mod app;
 mod at_table;
+mod books;
 mod browser;
 mod campaign;
 mod dice_panel;

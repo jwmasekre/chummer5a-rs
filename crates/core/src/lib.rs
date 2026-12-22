@@ -10,6 +10,7 @@
 //!   each with the parts it was added up from.
 //! * [`items`][]: making items from the game data, and what they cost.
 //!   [`bonus`][]: the improvements their bonuses turn into.
+//! * [`effects`][]: what something does, in plain words.
 //! * [`shop`][]: buying, selling, wearing and undoing. [`advance`][]: spending
 //!   karma. [`essence`][]: what losing essence does to Magic and Resonance.
 //! * [`lifestyle`][]: what a lifestyle costs.
@@ -23,6 +24,7 @@
 //! * [`vehicles`][]: what a vehicle or drone can do with its modifications.
 //! * [`print`][]: everything worked out, as Chummer prints and exports it.
 //!   [`paper`][]: that as a sheet to print.
+//! * [`passage`][]: what a page of a book says about something.
 //! * [`dice`][]: rolling.
 
 pub mod advance;
@@ -37,6 +39,7 @@ mod costs;
 pub mod create;
 pub mod dice;
 pub mod dom;
+pub mod effects;
 pub mod engine;
 pub mod essence;
 pub mod expr;
@@ -46,6 +49,7 @@ pub mod items;
 pub mod lifestyle;
 pub mod num;
 pub mod paper;
+pub mod passage;
 pub mod print;
 pub mod requirements;
 pub mod settings;

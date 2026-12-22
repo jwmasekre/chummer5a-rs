@@ -17,6 +17,7 @@ use eframe::egui::{self, RichText, Ui, Vec2};
 use rust_decimal::Decimal;
 
 use crate::app::Open;
+use crate::books;
 use crate::dice_panel::Test;
 use crate::learn::{Learn, What};
 use crate::life;
@@ -257,6 +258,11 @@ pub struct State {
 }
 
 impl State {
+    /// Closes what is in front of the sheet.
+    pub fn close_windows(&mut self) {
+        (self.market, self.selling, self.learn, self.picker, self.asking) = (None, None, None, None, None);
+    }
+
     /// Where to start with a character.
     pub fn new(o: &Open) -> State {
         let new = !o.ch.created();
@@ -668,7 +674,7 @@ fn qualities(ui: &mut Ui, p: &Palette, o: &Open, acts: &mut Vec<Act>) {
                             text += &format!(" ×{}", levels.len());
                         }
                         let color = if bought.is_some() { p.text } else { p.dim };
-                        ui.label(RichText::new(text).color(color)).on_hover_ui(|ui| {
+                        books::name(ui, RichText::new(text).color(color), q).on_hover_ui(|ui| {
                             ui.label(format!("{} {}", q.text("source"), q.text("page")));
                             ui.label(format!("{} karma", q.text("bp")));
                             if bought.is_none() {
@@ -1153,6 +1159,10 @@ impl Shelf<'_> {
         }
         let r = ui.menu_button(RichText::new("...").font(mono(13.0)), |ui| {
             let mut did = None;
+            if books::known(e) && ui.button("Read about it").clicked() {
+                books::read(ui, e);
+                ui.close_menu();
+            }
             if !takes(&o.ch, catalog, guid).is_empty() && ui.button("Add something to it").clicked() {
                 did = Some(Act::AddTo(guid.into(), name.into()));
             }
@@ -1245,7 +1255,7 @@ fn item(shelf: &mut Shelf, ui: &mut Ui, e: &Element, id: &str, depth: usize) {
         // lined up with the names that have an arrow
         ui.horizontal(|ui| {
             ui.add_space(18.0);
-            hover(ui.label(label));
+            hover(books::name(ui, label, e));
             shelf.menu(ui, e, &name);
         });
         return;
@@ -1394,7 +1404,7 @@ fn table(
                                 }));
                             }
                         }
-                        ui.label(RichText::new(titled(e)).font(strong(17.0)));
+                        books::name(ui, RichText::new(titled(e)).font(strong(17.0)), e);
                     });
                     for (_, field) in columns {
                         ui.label(e.text(field));
@@ -1560,7 +1570,7 @@ fn grades(ui: &mut Ui, p: &Palette, o: &Open, submersion: bool, acts: &mut Vec<A
                 {
                     acts.push(Act::Unlearn(e.text("guid").into()));
                 }
-                ui.label(RichText::new(&name).font(strong(17.0)));
+                books::name(ui, RichText::new(&name).font(strong(17.0)), e);
                 let at = match e.int("grade") {
                     g if g > 0 => format!("{what}, grade {g}"),
                     _ => format!("{what}, given"),
@@ -1604,7 +1614,7 @@ fn adept(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, powers: &[&Eleme
             for e in powers {
                 let name = titled(e);
                 let guid = || e.text("guid").to_string();
-                ui.label(RichText::new(&name).font(strong(17.0)));
+                books::name(ui, RichText::new(&name).font(strong(17.0)), e);
                 let l = traits::power_levels(&o.ch, &o.sheet, settings, e);
                 ui.horizontal(|ui| {
                     if little(ui, "-", format!("Lower {name}"), l.bought > 0).clicked() {

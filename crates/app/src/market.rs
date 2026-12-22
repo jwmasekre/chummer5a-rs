@@ -703,6 +703,9 @@ impl Market {
         } else if !self.bought.is_empty() {
             ui.label(RichText::new(&self.bought).color(p.accent));
         }
+        ui.add_space(6.0);
+        crate::books::effects(ui, p, catalog, data);
+        crate::books::passage(ui, p, data);
     }
 }
 

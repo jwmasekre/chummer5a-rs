@@ -94,6 +94,8 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, st: &mut State, catalog: &Catalog) {
                         .find(|b| b.text("code") == e.text("source"))
                         .map_or(e.text("source"), |b| b.text("name"));
                     ui.label(RichText::new(format!("{book}, page {}", e.text("page"))).color(p.accent));
+                    crate::books::effects(ui, p, catalog, e);
+                    crate::books::passage(ui, p, e);
                     ui.add_space(6.0);
                     fields(ui, p, e, 0);
                 });
