@@ -10,6 +10,11 @@
 //!   [`bonus`][]: the improvements their bonuses turn into.
 //! * [`shop`][]: buying, selling, wearing and undoing. [`advance`][]: spending
 //!   karma. [`essence`][]: what losing essence does to Magic and Resonance.
+//! * [`lifestyle`][]: what a lifestyle costs.
+//! * [`budget`][]: what a character in creation has left to spend.
+//! * [`create`][]: new characters, their metatype, priorities and points.
+//! * [`background`][]: contacts, lifestyles, traditions and martial arts.
+//! * [`validity`][]: what keeps a new character out of play.
 //! * [`traits`][]: qualities, initiation, adept powers and foci.
 //! * [`requirements`][]: what may be bought or learned at all.
 //! * [`weapons`][]: what a weapon does with all that is on and in it.
@@ -17,11 +22,14 @@
 //! * [`dice`][]: rolling.
 
 pub mod advance;
+pub mod background;
 pub mod bonus;
 mod bonus_table;
+pub mod budget;
 pub mod catalog;
 pub mod character;
 mod costs;
+pub mod create;
 pub mod dice;
 pub mod dom;
 pub mod engine;
@@ -30,10 +38,12 @@ pub mod expr;
 mod grants;
 pub mod improvement;
 pub mod items;
+pub mod lifestyle;
 pub mod num;
 pub mod requirements;
 pub mod settings;
 pub mod shop;
 pub mod traits;
+pub mod validity;
 pub mod vehicles;
 pub mod weapons;

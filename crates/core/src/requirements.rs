@@ -2,6 +2,7 @@
 //! does not go together: the `<required>`, `<forbidden>` and `<limit>` of the
 //! game data.
 
+use crate::budget::by_priority;
 use crate::catalog::Catalog;
 use crate::character::Character;
 use crate::dom::Element;
@@ -362,7 +363,12 @@ impl Asker<'_> {
     /// How many of a piece of ware there may be. C# counts the limbs a
     /// character of this kind has, or those on one side.
     fn limit(&self, data: &Element) -> Option<i32> {
-        let text = match data.text("limit") {
+        let field = match data.text("chargenlimit") {
+            "" => "limit",
+            _ if self.ch.created() => "limit",
+            _ => "chargenlimit",
+        };
+        let text = match data.text(field) {
             "" => "1",
             "False" => return None,
             t => t,
@@ -415,6 +421,26 @@ impl Asker<'_> {
         })
     }
 
+    /// Qualities for certain times and kinds of characters.
+    fn when(&self, data: &Element) -> Option<String> {
+        let says = |f: &str| data.child(f).is_some();
+        let created = self.ch.created();
+        if created && says("chargenonly") {
+            return Some("Only for new characters".into());
+        }
+        if !created && says("careeronly") {
+            return Some("Only for characters in play".into());
+        }
+        if !created && says("onlyprioritygiven") && by_priority(self.ch) {
+            return Some("Comes with a talent, by priority".into());
+        }
+        let id = self.ch.root.text("metatypeid");
+        let only = self.catalog.by_id("metatypes", "metatypes", id)?.child("qualityrestriction")?;
+        let named = |q: &Element| q.own_text() == data.text("name");
+        let there = only.children().flat_map(Element::children).any(named);
+        (!there).then(|| format!("Not for a {}", self.ch.root.text("metatype")))
+    }
+
     /// Why this may not be had: empty if it may.
     pub fn problems(&self, data: &Element) -> Vec<String> {
         let mut out = Vec::new();
@@ -446,6 +472,9 @@ impl Asker<'_> {
         }
         if data.child("optionaldrone").is_some() && !self.settings.vehicles.drone_mods {
             out.push("Needs the drone modification rules of Rigger 5.0, which this game does not use".into());
+        }
+        if data.name == "quality" {
+            out.extend(self.when(data));
         }
         // The parts of a weapon mount are chosen to go together.
         let asks = |c: &&Element| c.name != "weaponmountdetails";

@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 
 use crate::catalog::Catalog;
 use crate::character::{Character, Currency, Undo};
+use crate::create::{Part, With};
 use crate::dom::{Element, Node};
 use crate::engine::{compute, Sheet};
 use crate::shop::Rules;
@@ -26,12 +27,12 @@ pub enum Advance {
 
 pub(crate) const EMPTY_GUID: &str = "00000000-0000-0000-0000-000000000000";
 
-fn skills(ch: &mut Character) -> impl Iterator<Item = &mut Element> {
+pub(crate) fn skills(ch: &mut Character) -> impl Iterator<Item = &mut Element> {
     let lists = ch.root.child_mut("newskills").into_iter().flat_map(Element::children_mut);
     lists.filter(|l| matches!(l.name.as_str(), "skills" | "knoskills")).flat_map(Element::children_mut)
 }
 
-fn groups(ch: &mut Character) -> impl Iterator<Item = &mut Element> {
+pub(crate) fn groups(ch: &mut Character) -> impl Iterator<Item = &mut Element> {
     let list = ch.root.child_mut("newskills").and_then(|s| s.child_mut("groups"));
     list.into_iter().flat_map(Element::children_mut)
 }
@@ -106,8 +107,17 @@ impl Rules<'_> {
 
     /// Spends karma. On failure the character stays as it was.
     pub fn advance(&self, ch: &mut Character, a: &Advance, date: &str) -> Result<i32, String> {
-        if !ch.created() {
-            return Err("this character is still being created".into());
+        let creating = !ch.created();
+        if creating {
+            let part = match a {
+                Advance::Attribute(n) => Some(Part::Attribute(n.clone())),
+                Advance::Skill(g) => Some(Part::Skill(g.clone())),
+                Advance::SkillGroup(g) => Some(Part::SkillGroup(g.clone())),
+                _ => None,
+            };
+            if let Some(p) = part {
+                return self.invest(ch, &p, With::Karma, true).map(|()| 0);
+            }
         }
         let sheet = compute(ch, self.settings, self.catalog);
         let mut cost = self.karma_cost(&sheet, a)?;
@@ -147,12 +157,8 @@ impl Rules<'_> {
             }
             Advance::Specialize(g, name) => {
                 let s = sheet.skills.iter().find(|s| s.guid == *g).expect("priced above");
-                let guid = uuid::Uuid::new_v4().to_string();
-                let mut e = Element::new("spec");
-                e.set("guid", &guid);
-                e.set("name", name.trim());
-                e.set("free", "False");
-                e.set("expertise", "False");
+                let e = specialization(name.trim(), false);
+                let guid = e.text("guid").to_string();
                 let to = skills(&mut new).find(|e| e.text("guid") == g).ok_or("it is gone")?;
                 to.child_or_add("specs").push(e);
                 let reason = format!("Learned Specialization {} ({})", s.name, name.trim());
@@ -162,6 +168,11 @@ impl Rules<'_> {
                 let e = knowledge_skill(self.catalog, name.trim(), category);
                 let guid = e.text("guid").to_string();
                 new.root.child_or_add("newskills").child_or_add("knoskills").push(e);
+                if creating {
+                    // Points or karma follow.
+                    *ch = new;
+                    return Ok(0);
+                }
                 // Now that it is there, the usual price of the first point.
                 let sheet = compute(&new, self.settings, self.catalog);
                 cost = self.karma_cost(&sheet, &Advance::Skill(guid.clone()))?;
@@ -185,14 +196,14 @@ impl Rules<'_> {
         };
         if cost > 0 {
             let amount = -Decimal::from(cost);
-            new.record(Currency::Karma, amount, &reason, date, undo).map_err(|_| {
+            new.charge(Currency::Karma, amount, &reason, date, undo).map_err(|_| {
                 format!("this costs {cost} karma, and there are {}", ch.balance(Currency::Karma))
             })?;
         }
         // Magic is the limit of adept powers.
         self.keep_powers(ch, &mut new, &mut Vec::new());
         *ch = new;
-        Ok(cost)
+        Ok(if creating { 0 } else { cost })
     }
 }
 
@@ -254,6 +265,15 @@ fn copy(e: &mut Element, data: &Element, fields: &str) {
         let text = if data.text(f).is_empty() { default } else { data.text(f) };
         e.set(f, text);
     }
+}
+
+pub(crate) fn specialization(name: &str, free: bool) -> Element {
+    let mut e = Element::new("spec");
+    e.set("guid", uuid::Uuid::new_v4());
+    e.set("name", name);
+    e.set("free", if free { "True" } else { "False" });
+    e.set("expertise", "False");
+    e
 }
 
 pub(crate) fn new_item(name: &str, data: &Element) -> Element {

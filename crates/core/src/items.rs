@@ -311,11 +311,24 @@ fn fields(kind: Kind) -> String {
     f.replace("{MATRIX}", MATRIX)
 }
 
+/// A cyberlimb starts at a Strength and Agility of its own, a drone's limb at
+/// the drone's Body and Pilot.
+fn limb_minimum(parent: Option<&Element>, vehicle: Option<&Element>) -> Vec<(&'static str, Decimal)> {
+    let Some(limb) = parent.filter(|p| p.text("category") == "Cyberlimb") else {
+        let of = |v: &Element, field: &str| v.dec(field).max(Decimal::ONE);
+        return vehicle
+            .map_or_else(Vec::new, |v| vec![("STRMinimum", of(v, "body")), ("AGIMinimum", of(v, "pilot"))]);
+    };
+    let of = |field: &str| if limb.text(field).is_empty() { Decimal::from(3) } else { limb.dec(field) };
+    vec![("STRMinimum", of("minstrength")), ("AGIMinimum", of("minagility"))]
+}
+
 /// The lowest and highest rating of something in the data, `None` if it has
 /// no rating. `parent` is the item it goes into.
 pub fn ratings(ctx: Context, kind: Kind, data: &Element, parent: Option<&Element>) -> Option<(i32, i32)> {
     let field = if kind == Kind::ArmorMod { "maxrating" } else { "rating" };
-    let vars = [("Parent Rating", Decimal::from(parent.map_or(0, |p| p.int("rating"))))];
+    let mut vars = limb_minimum(parent, None);
+    vars.push(("Parent Rating", Decimal::from(parent.map_or(0, |p| p.int("rating")))));
     let at = |s: &str| ctx.value(s, 0, &vars).map_or(0, round_away);
     let max = match parent.filter(|p| kind == Kind::VehicleMod && p.name == "vehicle") {
         Some(v) => vehicles::max_rating(ctx, data, v, ""),
@@ -810,7 +823,10 @@ impl Prices<'_> {
                 let around: Vec<&Element> = std::iter::once(e).chain(parents.iter().copied()).collect();
                 own + list(e, "mods").map(|m| self.total(m, &around)).sum::<Decimal>() + self.weapons(e)
             }
-            Some(_) => self.ware(e, e.text("grade"), parents.first().copied()),
+            Some(_) => {
+                let vehicle = parents.last().copied().filter(|v| v.name == "vehicle");
+                self.ware_in(e, e.text("grade"), parents.first().copied(), vehicle)
+            }
             None => Decimal::ZERO,
         }
     }
@@ -913,7 +929,36 @@ impl Prices<'_> {
         self.ctx.catalog.by_name(doc, "grades", grade).map_or(Decimal::ONE, |g| g.dec("cost"))
     }
 
+    /// The lowest rating of a piece of ware. `parent` is what it is built into.
+    pub(crate) fn min_rating(
+        &self,
+        e: &Element,
+        parent: Option<&Element>,
+        vehicle: Option<&Element>,
+    ) -> Decimal {
+        let mut formula = e.text("minrating");
+        // Older files have a number here for what depends on attributes.
+        if formula.parse::<i32>().is_ok() {
+            let data = ["cyberware", "bioware"]
+                .into_iter()
+                .find_map(|d| self.ctx.catalog.by_name(d, &format!("{d}s"), e.text("name")));
+            formula = data.map(|d| d.text("minrating")).filter(|f| f.contains('{')).unwrap_or(formula);
+        }
+        let formula = formula.replace("MinimumAGI", "{AGIMinimum}").replace("MinimumSTR", "{STRMinimum}");
+        self.ctx.value(&formula, 0, &limb_minimum(parent, vehicle)).unwrap_or(Decimal::ONE)
+    }
+
     fn ware(&self, e: &Element, grade: &str, parent: Option<&Element>) -> Decimal {
+        self.ware_in(e, grade, parent, None)
+    }
+
+    fn ware_in(
+        &self,
+        e: &Element,
+        grade: &str,
+        parent: Option<&Element>,
+        vehicle: Option<&Element>,
+    ) -> Decimal {
         let raw = |p: &Element| self.ctx.value(p.text("cost"), p.int("rating"), &[]).unwrap_or_default();
         let gears = |p: Option<&Element>| p.map(|p| self.gears(p)).unwrap_or_default();
         let children: Decimal = match e.text("cost").contains("Children Cost") {
@@ -925,7 +970,7 @@ impl Prices<'_> {
             ("Children Cost", children),
             ("Parent Cost", parent.map(raw).unwrap_or_default()),
             ("Gear Cost", gears(Some(e))),
-            ("MinRating", self.ctx.value(e.text("minrating"), 0, &[]).unwrap_or_default()),
+            ("MinRating", self.min_rating(e, parent, vehicle)),
         ];
         let base = self.formula(e, &vars);
         let mut cost = discounted(e, base * self.grade(e, grade));
@@ -952,14 +997,20 @@ impl Prices<'_> {
     // ---- availability and capacity ----
 
     /// How hard it is to get: the number and `R`, `F` or nothing.
-    pub fn availability(&self, avail: &str, rating: i32, ware: Option<(Kind, &str)>) -> (i32, &'static str) {
+    /// `min` is the lowest rating it comes in.
+    pub fn availability(
+        &self,
+        avail: &str,
+        (rating, min): (i32, Decimal),
+        ware: Option<(Kind, &str)>,
+    ) -> (i32, &'static str) {
         let a = crate::expr::fixed_value(avail, rating).trim_end_matches(" or Gear");
         let (a, suffix) = match a.chars().last() {
             Some('R') => (&a[..a.len() - 1], "R"),
             Some('F') => (&a[..a.len() - 1], "F"),
             _ => (a, ""),
         };
-        let mut n = self.ctx.value(a, rating, &[("MinRating", Decimal::ONE)]).unwrap_or_default();
+        let mut n = self.ctx.value(a, rating, &[("MinRating", min)]).unwrap_or_default();
         if let Some((kind, grade)) = ware {
             let found = self.ctx.catalog.by_name(kind.list().0, "grades", grade);
             n += found.map_or(Decimal::ZERO, |g| parse_dec(g.text("avail").trim_start_matches('+')));
@@ -1002,7 +1053,14 @@ impl Prices<'_> {
             Kind::Armor => {
                 let mods = list(e, "armormods").map(|m| takes(m, "armorcapacity").max(Decimal::ZERO));
                 let gears = list(e, "gears").map(|g| takes(g, "armorcapacity") * g.dec("qty"));
-                Some((holds(e, e.text("armorcapacity"))?, mods.chain(gears).sum()))
+                let own = holds(e, e.text("armorcapacity"))?;
+                // Softweave makes room instead of taking it.
+                let more = list(e, "armormods").filter_map(|m| {
+                    let s = m.text("armorcapacity").trim_matches(['[', ']']).strip_prefix('-')?;
+                    let v = self.ctx.value(s, m.int("rating"), &[("Capacity", own)]);
+                    Some(v.unwrap_or_else(|| (own / Decimal::TWO).ceil()))
+                });
+                Some((own + more.sum::<Decimal>(), mods.chain(gears).sum()))
             }
             Kind::Cyberware | Kind::Bioware => {
                 let parts = list(e, "children").chain(list(e, "gears"));

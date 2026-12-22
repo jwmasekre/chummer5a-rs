@@ -77,6 +77,8 @@ pub struct Made {
     pub objects: Vec<(&'static str, Element)>,
     /// What the character now is, such as `magician`.
     pub flags: Vec<String>,
+    /// Free specializations, with the id of the skill in the game data.
+    pub specializations: Vec<(String, Element)>,
     /// Numbers of the character that go up.
     pub adds: Vec<(&'static str, Decimal)>,
 }
@@ -89,6 +91,7 @@ impl Made {
         self.objects.extend(other.objects);
         self.flags.extend(other.flags);
         self.adds.extend(other.adds);
+        self.specializations.extend(other.specializations);
     }
 
     /// Notes what was chosen.
@@ -114,6 +117,11 @@ impl Made {
         }
         for f in self.flags {
             ch.root.set(&f, "True");
+        }
+        for (id, spec) in self.specializations {
+            if let Some(s) = crate::advance::skills(ch).find(|s| s.text("suid").eq_ignore_ascii_case(&id)) {
+                s.child_or_add("specs").push(spec);
+            }
         }
         for (name, by) in self.adds {
             let now = ch.root.dec(name) + by;

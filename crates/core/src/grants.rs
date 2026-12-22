@@ -101,6 +101,12 @@ fn texts(node: &Element, name: &str) -> Vec<String> {
     node.named(name).map(|n| n.own_text().trim().to_string()).filter(|t| !t.is_empty()).collect()
 }
 
+/// What there is to choose from, in the way of life modules.
+fn one_of(node: &Element) -> Vec<String> {
+    let all = node.child("options").into_iter().flat_map(Element::children);
+    all.map(|o| o.own_text().trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
 /// The flag a tab of Chummer's stands for, and how improvements write it.
 pub(crate) const TABS: [(&str, &str, &str); 7] = [
     ("magician", "Magician", "magician"),
@@ -316,13 +322,53 @@ pub(crate) fn grant(
         "skillgrouplevel" => {
             let mut what = node.text("name").to_string();
             if what.is_empty() {
+                let given = one_of(node);
                 let all = ctx.sheet.skill_groups.iter().map(|s| s.name.clone()).collect();
+                let all = if given.is_empty() { all } else { given };
                 let Some(c) = g.ask(answers, "Skill group", all, false) else { return true };
                 g.chose(&c);
                 what = c;
             }
-            g.plain("SkillGroupLevel", &what, node.text("val"));
+            g.level("SkillGroupLevel", &what, node);
         }
+        // Life modules raise what a character is and knows.
+        "attributelevel" => {
+            let mut what = node.text("name").to_string();
+            if what.is_empty() {
+                let Some(c) = g.ask(answers, "Attribute", one_of(node), false) else { return true };
+                g.chose(&c);
+                what = c;
+            }
+            g.level("Attributelevel", &what, node);
+        }
+        "skilllevel" => {
+            let mut what = node.text("name").to_string();
+            if what.is_empty() {
+                let mut all = one_of(node);
+                if all.is_empty() {
+                    let node = node.child("selectskill").unwrap_or(node);
+                    all = crate::bonus::skills(ctx, node);
+                }
+                let Some(c) = g.ask(answers, "Skill", all, false) else { return true };
+                g.chose(&c);
+                what = c;
+            }
+            g.level("SkillLevel", &what, node);
+            if !node.text("spec").is_empty() {
+                g.specialization(&what, node.text("spec"));
+            }
+        }
+        // Which skills these are is up to the player.
+        "knowledgeskilllevel" => g.level("FreeKnowledgeSkills", "", node),
+        "addskillspecialization" => g.specialization(node.text("skill"), node.text("spec")),
+        "qualitylevel" => g.push(New {
+            improved: attr("group"),
+            kind: "QualityLevel",
+            value: g.value(text),
+            ..New::default()
+        }),
+        // Read where the quality is made that it is about.
+        "pushtext" => {}
         n @ ("focusbindingkarmacost" | "focusbindingkarmamultiplier") => {
             let kind =
                 if n.ends_with("cost") { "FocusBindingKarmaCost" } else { "FocusBindingKarmaMultiplier" };
@@ -536,8 +582,20 @@ pub(crate) fn grant(
                 true => node.named("addquality").collect(),
                 false => vec![node],
             };
+            for l in node.named("qualitylevel") {
+                let (improved, value) = (l.attr("group").unwrap_or(""), g.value(l.own_text()));
+                g.push(New { improved, kind: "QualityLevel", value, ..New::default() });
+            }
             for q in all {
-                let Some(d) = g.data("qualities", "qualities", q.own_text().trim()).cloned() else {
+                let options = one_of(q);
+                let name = match options.is_empty() {
+                    true => q.own_text().trim().to_string(),
+                    false => match g.ask(answers, "Quality", options, false) {
+                        Some(n) => n,
+                        None => continue,
+                    },
+                };
+                let Some(d) = g.data("qualities", "qualities", &name).cloned() else {
                     continue;
                 };
                 let count = q.attr("rating").map_or(1, |r| g.whole(r).max(1));
@@ -693,6 +751,25 @@ pub(crate) fn grant(
 }
 
 impl Grant<'_, '_> {
+    /// A level of something: 1 if it does not say how many.
+    fn level(&mut self, kind: &str, improved: &str, node: &Element) {
+        self.plain(kind, improved, if node.text("val").is_empty() { "1" } else { node.text("val") });
+    }
+
+    /// A specialization that comes free with a skill.
+    fn specialization(&mut self, skill: &str, name: &str) {
+        let data = self.ctx.catalog.by_name("skills", "skills", skill);
+        let id = data.map_or("", |d| d.text("id")).to_string();
+        let mut have = self.ctx.ch.root.child("newskills").and_then(|s| s.child("skills")).into_iter();
+        if id.is_empty() || !have.any(|l| l.children().any(|s| s.text("suid").eq_ignore_ascii_case(&id))) {
+            return self.missing(&format!("the specialization {name}: there is no skill {skill}"));
+        }
+        let e = crate::advance::specialization(name, true);
+        let unique = e.text("guid").to_string();
+        self.push(New { improved: skill, kind: "SkillSpecialization", unique: &unique, ..New::default() });
+        self.made.specializations.push((id, e));
+    }
+
     fn bind_contact(&mut self, node: &Element, guid: &str) {
         if !node.text("forcedloyalty").is_empty() {
             self.plain("ContactForcedLoyalty", guid, node.text("forcedloyalty"));

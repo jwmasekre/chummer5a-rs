@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use rust_decimal::Decimal;
+
 use crate::dom::Element;
 use crate::vehicles::VehicleRules;
 
 /// The karma costs used so far, in the standard rules.
-const KARMA: [(&str, i32); 34] = [
+const KARMA: [(&str, i32); 44] = [
     ("karmaattribute", 5),
     ("karmaspecialization", 7),
     ("karmaknospecialization", 7),
@@ -41,7 +43,139 @@ const KARMA: [(&str, i32); 34] = [
     ("karmasustainingfocus", 2),
     ("karmaweaponfocus", 3),
     ("karmacomplexformoption", 2),
+    ("karmacontact", 1),
+    ("karmaenemy", 1),
+    ("karmacarryover", 7),
+    ("karmaspirit", 1),
+    ("karmaspiritfettering", 3),
+    ("karmatechnique", 5),
+    ("karmajoingroup", 5),
+    ("karmanewaiprogram", 5),
+    ("karmanewaiadvancedprogram", 8),
+    ("karmaimprovecomplexform", 1),
 ];
+
+/// The rules for making a character.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Creation {
+    /// Karma to spend.
+    pub karma: i32,
+    /// How much of it qualities can cost, and how much they can give.
+    pub quality_limit: i32,
+    /// Which priorities there are to hand out, such as `ABCDE`.
+    pub priorities: String,
+    /// Which table of resources: `Standard`, `Street Level`, ...
+    pub table: String,
+    pub sum_to_ten: i32,
+    pub availability: i32,
+    /// How much karma can be turned into nuyen.
+    pub nuyen_karma: Decimal,
+    pub banned_grades: Vec<String>,
+    pub nuyen_kept: Decimal,
+    pub contact_points: String,
+    pub knowledge_points: String,
+    pub nuyen: String,
+    pub metatype_costs_karma: bool,
+    pub metatype_multiplier: i32,
+    pub attributes_at_maximum: i32,
+    pub martial_arts: i32,
+    pub techniques: i32,
+    pub initiation: bool,
+    pub exceed_positive: bool,
+    pub exceed_positive_doubled: bool,
+    pub exceed_negative: bool,
+    pub exceed_negative_no_bonus: bool,
+    pub enemies: bool,
+    pub enemies_count_as_qualities: bool,
+    /// Skills bought with karma can still have specializations from points.
+    pub point_specializations: bool,
+    pub unlimited_nuyen: bool,
+    /// Free spells can be power points instead.
+    pub spells_as_power_points: bool,
+    pub ignore_complex_form_limit: bool,
+}
+
+impl Default for Creation {
+    fn default() -> Self {
+        Creation {
+            karma: 25,
+            quality_limit: 25,
+            priorities: "ABCDE".into(),
+            table: "Standard".into(),
+            sum_to_ten: 10,
+            availability: 12,
+            nuyen_karma: Decimal::TEN,
+            banned_grades: ["Betaware", "Deltaware", "Gammaware"].map(String::from).to_vec(),
+            nuyen_kept: Decimal::from(5000),
+            contact_points: "{CHAUnaug} * 3".into(),
+            knowledge_points: "({INTUnaug} + {LOGUnaug}) * 2".into(),
+            nuyen: "{Karma} * 2000 + {PriorityNuyen}".into(),
+            metatype_costs_karma: true,
+            metatype_multiplier: 1,
+            attributes_at_maximum: 1,
+            martial_arts: 1,
+            techniques: 5,
+            initiation: false,
+            exceed_positive: false,
+            exceed_positive_doubled: false,
+            exceed_negative: false,
+            exceed_negative_no_bonus: false,
+            enemies: false,
+            enemies_count_as_qualities: true,
+            point_specializations: false,
+            unlimited_nuyen: false,
+            spells_as_power_points: false,
+            ignore_complex_form_limit: false,
+        }
+    }
+}
+
+impl Creation {
+    fn from_element(e: &Element) -> Creation {
+        let d = Creation::default();
+        let has = |n: &str| !e.text(n).is_empty();
+        let int = |n: &str, or: i32| if has(n) { e.int(n) } else { or };
+        let dec = |n: &str, or: Decimal| if has(n) { e.dec(n) } else { or };
+        let flag = |n: &str, or: bool| if has(n) { e.flag(n) } else { or };
+        let text = |n: &str, or: String| if has(n) { e.text(n).to_string() } else { or };
+        Creation {
+            karma: int("buildpoints", d.karma),
+            quality_limit: int("qualitykarmalimit", d.quality_limit),
+            priorities: text("priorityarray", d.priorities),
+            table: text("prioritytable", d.table),
+            sum_to_ten: int("sumtoten", d.sum_to_ten),
+            availability: int("availability", d.availability),
+            nuyen_karma: dec("nuyenmaxbp", d.nuyen_karma),
+            banned_grades: match e.child("bannedwaregrades") {
+                Some(b) => b.named("grade").map(|g| g.own_text().to_string()).collect(),
+                None => d.banned_grades,
+            },
+            nuyen_kept: dec("nuyencarryover", d.nuyen_kept),
+            contact_points: text("contactpointsexpression", d.contact_points),
+            knowledge_points: text("knowledgepointsexpression", d.knowledge_points),
+            nuyen: text("chargenkarmatonuyenexpression", d.nuyen),
+            metatype_costs_karma: flag("metatypecostskarma", d.metatype_costs_karma),
+            metatype_multiplier: int("metatypecostskarmamultiplier", d.metatype_multiplier),
+            attributes_at_maximum: match e.flag("allow2ndmaxattribute") {
+                true => int("maxnumbermaxattributescreate", 2),
+                false => int("maxnumbermaxattributescreate", d.attributes_at_maximum),
+            },
+            martial_arts: int("maxmartialarts", d.martial_arts),
+            techniques: int("maxmartialtechniques", d.techniques),
+            initiation: flag("allowinitiationincreatemode", d.initiation),
+            exceed_positive: flag("exceedpositivequalities", d.exceed_positive),
+            exceed_positive_doubled: flag("exceedpositivequalitiescostdoubled", d.exceed_positive_doubled),
+            exceed_negative: flag("exceednegativequalities", d.exceed_negative),
+            exceed_negative_no_bonus: flag("exceednegativequalitiesnobonus", d.exceed_negative_no_bonus),
+            enemies: flag("enableenemytracking", d.enemies),
+            enemies_count_as_qualities: flag("enemykarmaqualitylimit", d.enemies_count_as_qualities),
+            point_specializations: flag("allowpointbuyspecializationsonkarmaskills", d.point_specializations),
+            unlimited_nuyen: flag("unrestrictednuyen", d.unlimited_nuyen),
+            spells_as_power_points: flag("priorityspellsasadeptpowers", d.spells_as_power_points),
+            ignore_complex_form_limit: flag("ignorecomplexformlimit", d.ignore_complex_form_limit),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -100,6 +234,7 @@ pub struct Settings {
     /// initiation, in percent; and of submersion.
     pub initiation_discounts: [i32; 3],
     pub submersion_discounts: [i32; 3],
+    pub creation: Creation,
 }
 
 impl Default for Settings {
@@ -151,6 +286,7 @@ impl Default for Settings {
             better_improved_ability: false,
             initiation_discounts: [10, 10, 10],
             submersion_discounts: [10, 20, 10],
+            creation: Creation::default(),
         }
     }
 }
@@ -257,6 +393,7 @@ impl Settings {
             better_improved_ability: flag("increasedimprovedabilitymodifier", false),
             initiation_discounts: d.initiation_discounts,
             submersion_discounts: d.submersion_discounts,
+            creation: Creation::from_element(e),
         }
     }
 }

@@ -104,9 +104,6 @@ impl<'a> Rules<'a> {
 
     /// Buys something. On failure the character stays as it was.
     pub fn buy(&self, ch: &mut Character, order: &Order, date: &str) -> Result<Receipt, Fail> {
-        if !ch.created() {
-            return Err("this character is still being created".into());
-        }
         let mut new = ch.clone();
         let sheet = self.sheet(ch);
         let (kind, name) = (order.kind, order.data.text("name"));
@@ -206,7 +203,8 @@ impl<'a> Rules<'a> {
         let ware = kind.is_ware().then_some((kind, order.make.grade));
         let prices =
             Prices { ctx: Context { ch, sheet: &sheet, catalog: self.catalog }, geneware: Decimal::ONE };
-        match prices.availability(order.data.text("avail"), order.make.rating, ware).1 {
+        // Only the letter matters here, not the number.
+        match prices.availability(order.data.text("avail"), (order.make.rating, Decimal::ONE), ware).1 {
             "R" => cost *= Decimal::from(self.settings.restricted_cost),
             "F" => cost *= Decimal::from(self.settings.forbidden_cost),
             _ => {}
@@ -223,7 +221,7 @@ impl<'a> Rules<'a> {
                 Some(p) if kind == Kind::Gear && p.name != "gear" => format!("{} Gear", noun(p)),
                 _ => kind.label().to_string(),
             };
-            new.record(Currency::Nuyen, -cost, &format!("Purchased {what} {name}"), date, undo)
+            new.charge(Currency::Nuyen, -cost, &format!("Purchased {what} {name}"), date, undo)
                 .map_err(|_| format!("{name} costs {cost}¥, which is more than there is"))?;
         }
         receipt.cost = cost;
@@ -600,6 +598,9 @@ impl<'a> Rules<'a> {
         let kind = undo.map_or("", |u| u.text(if c == Currency::Karma { "karmatype" } else { "nuyentype" }));
         match (c, kind) {
             (_, "" | "ManualAdd" | "ManualSubtract") => {}
+            (_, "AddMartialArt" | "AddMartialArtTechnique" | "IncreaseLifestyle") => {
+                self.take_back_background(&mut new, kind, object).expect("one of these")?
+            }
             (Currency::Karma, _) => match self.take_back(&mut new, kind, undo.expect("it has a kind")) {
                 Some(done) => done?,
                 None => crate::advance::take_back(&mut new, kind, object).map_err(|_| gone)?,
@@ -790,6 +791,14 @@ fn unmount(e: &mut Element, loose: &mut Vec<Element>) {
 pub(crate) fn forget(ch: &mut Character, guid: &str, suffix: &str) {
     let name = format!("{guid}{suffix}");
     let extra = format!("{name} ");
+    forget_where(ch, |i| {
+        let source = i.text("sourcename");
+        source == name || source.starts_with(&extra)
+    });
+}
+
+/// Removes improvements, and what exists because of them.
+pub(crate) fn forget_where(ch: &mut Character, ours: impl Fn(&Element) -> bool) {
     let Some(list) = ch.root.child_mut("improvements") else {
         return;
     };
@@ -797,8 +806,7 @@ pub(crate) fn forget(ch: &mut Character, guid: &str, suffix: &str) {
     let mut gone = Vec::new();
     list.nodes.retain(|n| {
         let Node::Element(i) = n else { return true };
-        let source = i.text("sourcename");
-        let ours = source == name || source.starts_with(&extra);
+        let ours = ours(i);
         if ours && i.text("improvementttype") == "LimitModifier" {
             limits.push(i.text("improvedname").to_string());
         } else if ours {

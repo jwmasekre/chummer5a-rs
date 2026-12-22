@@ -72,6 +72,22 @@ pub struct Skill {
     /// Karma for the next point, and for a specialization.
     pub raise: Option<i32>,
     pub specialize: Option<i32>,
+    pub(crate) build: Build,
+}
+
+/// What creation has put into a skill.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Build {
+    pub points: i32,
+    pub karma: i32,
+    /// The rating before karma.
+    pub lower: i32,
+    /// Points and karma levels of its group.
+    pub group: (i32, i32),
+    pub paid_specializations: i32,
+    pub specializations_from_karma: bool,
+    /// Levels it has for nothing, as points and as karma.
+    pub free: (i32, i32),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -102,6 +118,8 @@ pub struct Sheet {
     pub ritual_cost: i32,
     pub preparation_cost: i32,
     pub complex_form_cost: i32,
+    /// What there is to spend, while the character is being created.
+    pub budget: Option<crate::budget::Budget>,
     /// What geneware costs, as a factor.
     pub geneware_cost: Decimal,
     pub weapons: Vec<Weapon>,
@@ -154,7 +172,11 @@ impl Sheet {
 }
 
 pub fn compute(ch: &Character, settings: &Settings, catalog: &Catalog) -> Sheet {
-    Engine::new(ch, settings, catalog).sheet()
+    let sheet = Engine::new(ch, settings, catalog).sheet();
+    match ch.created() {
+        true => sheet,
+        false => Sheet { budget: Some(crate::budget::budget(ch, settings, catalog, &sheet)), ..sheet },
+    }
 }
 
 pub(crate) struct Engine<'a> {
@@ -963,7 +985,7 @@ impl<'a> Engine<'a> {
         let learned = base + karma + sum(true);
         let rating = learned.max(self.wired_rating(s));
 
-        let native = s.knowledge && s.e.flag("isnativelanguage");
+        let native = s.knowledge && self.is_native(s);
         let enabled = self.skill_enabled(s);
         let blocked = self.has("BlockSkillDefault", &s.key)
             || self.used("BlockSkillDefault", "", By::Value).1.iter().any(|i| i.improved.is_empty())
@@ -994,6 +1016,17 @@ impl<'a> Engine<'a> {
             pool = Stat::sum(parts);
             pool.value = pool.value.max(0);
         }
+
+        let paid = s.e.child("specs").into_iter().flat_map(|l| l.named("spec"));
+        let paid = paid.filter(|x| !x.flag("free")).count() as i32;
+        // Points cannot pay for a specialization of what karma bought.
+        let forced = !self.ch.root.flag("ignorerules")
+            && ((s.e.int("karma") > 0
+                && points + s.free_base == 0
+                && !self.set.creation.point_specializations)
+                || (self.set.specializations_break_groups && (group.0 > 0 || group.1 > 0)));
+        let with_karma =
+            (s.e.flag("buywithkarma") || forced) && learned != 0 && !(strict && group.1 > 0) && paid > 0;
 
         let no_specs = self.has("DisableSpecializationEffects", &s.key) || !s.e.text("specific").is_empty();
         let specializations =
@@ -1027,7 +1060,31 @@ impl<'a> Engine<'a> {
             // Filled in once all skills are known: groups matter.
             raise: None,
             specialize: None,
+            build: Build {
+                points,
+                karma: s.e.int("karma"),
+                lower: base + s.free_karma + sum(true),
+                group,
+                paid_specializations: paid,
+                specializations_from_karma: with_karma,
+                free: (s.free_base, s.free_karma),
+            },
         }
+    }
+
+    /// Files from before 5.213 do not say: there it is a language nothing
+    /// was spent on.
+    fn is_native(&self, s: &RawSkill) -> bool {
+        let unsaid =
+            |e: &Element| e.child("isnativelanguage").is_none() && e.int("base") + e.int("karma") == 0;
+        if !unsaid(s.e) || s.category != "Language" {
+            return s.e.flag("isnativelanguage");
+        }
+        let list = self.ch.root.child("newskills").and_then(|n| n.child("knoskills"));
+        let language = |e: &&Element| [e.text("type"), e.text("skillcategory")].contains(&"Language");
+        let all = list.into_iter().flat_map(|l| l.named("skill")).filter(language).filter(|e| unsaid(e));
+        let limit = 1 + self.value("NativeLanguageLimit", "").max(0) as usize;
+        all.into_iter().take(limit).any(|e| std::ptr::eq(e, s.e))
     }
 
     /// The rating from hardwires, skillwires or skillsofts.

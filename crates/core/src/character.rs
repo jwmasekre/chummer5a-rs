@@ -156,6 +156,23 @@ impl Character {
         Ok(())
     }
 
+    /// Pays for something. While a character is being created nothing is
+    /// charged: see [`crate::budget`].
+    pub(crate) fn charge(
+        &mut self,
+        c: Currency,
+        amount: Decimal,
+        reason: &str,
+        date: &str,
+        undo: Undo,
+    ) -> Result<(), &'static str> {
+        if self.created() {
+            self.record(c, amount, reason, date, undo)
+        } else {
+            Ok(())
+        }
+    }
+
     /// An entry made by hand: a reward, or something bought at the table.
     pub fn record_manual(
         &mut self,

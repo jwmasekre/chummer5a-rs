@@ -415,7 +415,8 @@ impl Market {
         let ratings = items::ratings(ctx, kind, data, parent);
         let grade = if kind.is_ware() { Some((kind, &*self.grade)) } else { None };
         let prices = Prices { ctx, geneware: Decimal::ONE };
-        let (avail, law) = prices.availability(data.text("avail"), self.rating, grade);
+        let (avail, law) =
+            prices.availability(data.text("avail"), (self.rating, ratings.map_or(1, |r| r.0).into()), grade);
         let law = match law {
             "R" => " restricted",
             "F" => " forbidden",

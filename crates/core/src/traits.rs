@@ -56,7 +56,7 @@ const CONTACT: &str = "name role location connection!1 loyalty!1 metatype gender
 const SKILL: &str = "guid! suid<id isknowledge!False skillcategory<category requiresgroundmovement=False \
     requiresswimmovement=False requiresflymovement=False karma!0 base!0 notes notesColor!Chocolate name";
 
-fn new(name: &str, data: &Element, fields: &str) -> Element {
+pub(crate) fn new(name: &str, data: &Element, fields: &str) -> Element {
     let mut e = Element::new(name);
     fill(&mut e, data, fields);
     e.set("guid", uuid::Uuid::new_v4());
@@ -300,7 +300,7 @@ fn object_list(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn drop_from(ch: &mut Character, list: &str, guid: &str) {
+pub(crate) fn drop_from(ch: &mut Character, list: &str, guid: &str) {
     if let Some(l) = ch.root.child_mut(list) {
         l.nodes.retain(|n| !matches!(n, Node::Element(e) if e.text("guid") == guid));
     }
@@ -349,6 +349,11 @@ pub(crate) fn withdraw(ch: &mut Character, gone: &[Element]) {
                     ch.root.set(s.1, "False");
                 }
             }
+            "SkillSpecialization" => {
+                for s in crate::advance::skills(ch).filter_map(|s| s.child_mut("specs")) {
+                    s.nodes.retain(|n| !matches!(n, Node::Element(e) if e.text("guid") == i.text("unique")));
+                }
+            }
             "PrototypeTranshuman" => {
                 let by = ch.root.dec("prototypetranshuman") - i.dec("improvedname");
                 ch.root.set("prototypetranshuman", by.max(Decimal::ZERO).normalize());
@@ -375,6 +380,29 @@ pub(crate) fn withdraw(ch: &mut Character, gone: &[Element]) {
 }
 
 // ---- reading them ----
+
+/// What stands for a quality of the metatype that was given up: the same
+/// karma the other way.
+fn instead_of(q: &Element) -> Element {
+    let mut e = q.clone();
+    let positive = q.text("qualitytype") == "Positive";
+    e.set("guid", uuid::Uuid::new_v4());
+    e.set("qualitysource", "MetatypeRemovedAtChargen");
+    e.set("qualitytype", if positive { "Negative" } else { "Positive" });
+    e.set("bp", -q.int("bp"));
+    let what = if positive { "Removed Positive Quality" } else { "Removed Negative Quality" };
+    let extra = [q.text("extra"), what].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    e.set("extra", extra.join(", "));
+    e.set("contributetolimit", "False");
+    e.set("print", "False");
+    e.remove("weaponguid");
+    for f in ["bonus", "firstlevelbonus", "naturalweapons"] {
+        if let Some(b) = e.child_mut(f) {
+            b.nodes.clear();
+        }
+    }
+    e
+}
 
 fn same_quality(q: &Element, data: &Element) -> bool {
     q.text("sourceid").eq_ignore_ascii_case(data.text("id")) || q.text("name") == data.text("name")
@@ -458,6 +486,34 @@ fn focus_setting(gear: &Element) -> (String, i32) {
     (name.split([',', '(']).next().unwrap_or("").trim().to_string(), less)
 }
 
+/// The karma a grade of initiation or submersion costs.
+pub(crate) fn grade_price(s: &Settings, how: Path, grade: i32) -> i32 {
+    let less = if how.submersion { s.submersion_discounts } else { s.initiation_discounts };
+    let off: i32 =
+        [how.group, how.ordeal, how.schooling].iter().zip(less).filter(|x| *x.0).map(|x| x.1).sum();
+    let full = s.karma("karmainitiationflat") + grade * s.karma("karmainitiation");
+    round_away(Decimal::from(full * (100 - off)) / Decimal::ONE_HUNDRED)
+}
+
+/// The karma to bond a focus.
+pub(crate) fn binding_cost(ch: &Character, settings: &Settings, gear: &Element) -> i32 {
+    let (base, less) = focus_setting(gear);
+    let setting = format!("karma{}", base.to_lowercase().replace(' ', ""));
+    let mut each = Decimal::from(settings.karma.get(&setting).copied().unwrap_or(1));
+    let mut extra = Decimal::from(less);
+    for i in ch.items("improvements", "improvement").filter(|i| is_on(i) && i.text("improvedname") == base) {
+        if !i.text("target").is_empty() && !gear.text("extra").contains(i.text("target")) {
+            continue;
+        }
+        match i.text("improvementttype") {
+            "FocusBindingKarmaCost" => extra += i.dec("val"),
+            "FocusBindingKarmaMultiplier" => each += i.dec("val"),
+            _ => {}
+        }
+    }
+    round_away(Decimal::from(gear.int("rating")) * each + extra).max(0)
+}
+
 pub fn is_focus(gear: &Element) -> bool {
     gear.name == "gear" && gear.text("category").ends_with("Foci")
 }
@@ -504,15 +560,16 @@ impl Lesson {
 const SCHOOLING: i32 = 10_000;
 
 impl Rules<'_> {
-    fn context<'c>(&'c self, ch: &'c Character, sheet: &'c Sheet) -> Context<'c> {
+    pub(crate) fn context<'c>(&'c self, ch: &'c Character, sheet: &'c Sheet) -> Context<'c> {
         Context { ch, sheet, catalog: self.catalog }
     }
 
-    fn play_only(&self, ch: &Character) -> Result<(), String> {
-        if ch.created() {
+    /// Some games let new characters initiate, most do not.
+    fn may_initiate(&self, ch: &Character) -> Result<(), String> {
+        if ch.created() || self.settings.creation.initiation || self.lenient {
             Ok(())
         } else {
-            Err("this character is still being created".into())
+            Err("this game does not let new characters initiate or submerge".into())
         }
     }
 
@@ -555,8 +612,12 @@ impl Rules<'_> {
         }
     }
 
-    /// The karma to gain a quality in play. Negative ones give nothing.
+    /// The karma to gain a quality in play, where negative ones give nothing;
+    /// for a new character what it is worth.
     pub fn quality_cost(&self, ch: &Character, data: &Element) -> i32 {
+        if !ch.created() {
+            return self.quality_value(ch, data) * self.settings.karma("karmaquality");
+        }
         if data.text("category") == "Negative" || self.quality_is_free(ch, data) {
             return 0;
         }
@@ -589,11 +650,7 @@ impl Rules<'_> {
         free: bool,
         date: &str,
     ) -> Result<Receipt, String> {
-        self.play_only(ch)?;
-        let mut problems = self.problems(ch, data, None, "");
-        if data.child("chargenonly").is_some() {
-            problems.push("Only for new characters".into());
-        }
+        let problems = self.problems(ch, data, None, "");
         if !problems.is_empty() && !self.lenient {
             return Err(problems.join(". "));
         }
@@ -615,7 +672,9 @@ impl Rules<'_> {
         if !free {
             let which = if negative { "Negative" } else { "Positive" };
             let undo = Undo::new("AddQuality", &out.guid);
-            let staged = data.flag("stagedpurchase") && Decimal::from(cost) > ch.balance(Currency::Karma);
+            let staged = ch.created()
+                && data.flag("stagedpurchase")
+                && Decimal::from(cost) > ch.balance(Currency::Karma);
             if staged {
                 return Err(format!("{name} is paid in stages, which this program cannot do yet"));
             }
@@ -632,7 +691,7 @@ impl Rules<'_> {
 
     fn pay(&self, ch: &mut Character, cost: i32, what: &str, date: &str, undo: Undo) -> Result<(), String> {
         let there = ch.balance(Currency::Karma);
-        ch.record(Currency::Karma, -Decimal::from(cost), what, date, undo)
+        ch.charge(Currency::Karma, -Decimal::from(cost), what, date, undo)
             .map_err(|_| format!("this costs {cost} karma, and there are {}", there.normalize()))
     }
 
@@ -644,10 +703,12 @@ impl Rules<'_> {
         let name = q.text("name");
         match q.text("qualitysource") {
             "Metatype" | "Heritage" => return Err(format!("{name} comes with the metatype")),
-            "Improvement" => return Err(format!("{name} comes with something else and goes with it")),
+            "Improvement" | "QualityLevelImprovement" => {
+                return Err(format!("{name} comes with something else and goes with it"))
+            }
             _ => {}
         }
-        if q.text("qualitytype") != "Negative" {
+        if q.text("qualitytype") != "Negative" || !ch.created() {
             return Ok(0);
         }
         Ok(self.at_play_price(-q.int("bp"), q, self.settings.buy_off_at_list_price).max(0))
@@ -668,6 +729,12 @@ impl Rules<'_> {
         let q =
             ch.items("qualities", "quality").find(|q| q.text("guid") == guid).ok_or("it is gone already")?;
         self.drop_quality(&mut new, guid);
+        match q.text("qualitysource") {
+            "MetatypeRemovable" if !ch.created() => new.root.child_or_add("qualities").push(instead_of(q)),
+            "MetatypeRemovedAtChargen" => self.give_back(&mut new, q)?,
+            "LifeModule" => self.keep_levels(&mut new),
+            _ => {}
+        }
         if cost > 0 {
             let id = if q.text("sourceid").is_empty() { q.text("id") } else { q.text("sourceid") };
             let undo = Undo { extra: q.text("extra").into(), ..Undo::new("RemoveQuality", id) };
@@ -679,7 +746,22 @@ impl Rules<'_> {
         Ok(cost)
     }
 
-    fn drop_quality(&self, ch: &mut Character, guid: &str) {
+    /// The metatype's quality that was given up comes back.
+    fn give_back(&self, ch: &mut Character, q: &Element) -> Result<(), String> {
+        let data = self.catalog.by_id("qualities", "qualities", q.text("sourceid"));
+        let data = data.ok_or("this quality is not in the game data")?;
+        let said = q.text("extra").rsplit_once(", ").map_or("", |x| x.0).to_string();
+        let sheet = compute(ch, self.settings, self.catalog);
+        let mut made = Made::default();
+        let ctx = self.context(ch, &sheet);
+        let mut e = quality(ctx, data, "MetatypeRemovable", true, &mut made, &mut Answers::fixed(&said));
+        e.set("contributetolimit", "False");
+        ch.root.child_or_add("qualities").push(e);
+        made.apply(ch);
+        Ok(())
+    }
+
+    pub(crate) fn drop_quality(&self, ch: &mut Character, guid: &str) {
         drop_from(ch, "qualities", guid);
         forget(ch, guid, "");
         let mine: Vec<String> = ch
@@ -714,17 +796,12 @@ impl Rules<'_> {
         if grade + 1 > limit {
             return Err(format!("the grade cannot be higher than {attribute} ({limit})"));
         }
-        let s = self.settings;
-        let less = if how.submersion { s.submersion_discounts } else { s.initiation_discounts };
-        let off: i32 =
-            [how.group, how.ordeal, how.schooling].iter().zip(less).filter(|x| *x.0).map(|x| x.1).sum();
-        let full = s.karma("karmainitiationflat") + (grade + 1) * s.karma("karmainitiation");
-        Ok(round_away(Decimal::from(full * (100 - off)) / Decimal::ONE_HUNDRED))
+        Ok(grade_price(self.settings, how, grade + 1))
     }
 
     /// Reaches the next grade. Schooling costs a magician nuyen as well.
     pub fn initiate(&self, ch: &mut Character, how: Path, date: &str) -> Result<i32, String> {
-        self.play_only(ch)?;
+        self.may_initiate(ch)?;
         let sheet = compute(ch, self.settings, self.catalog);
         let cost = self.grade_cost(ch, &sheet, how)?;
         let field = if how.submersion { "submersiongrade" } else { "initiategrade" };
@@ -747,7 +824,7 @@ impl Rules<'_> {
         self.pay(&mut new, cost, &reason, date, Undo::new("ImproveInitiateGrade", &guid))?;
         if how.schooling && !how.submersion {
             let undo = Undo { qty: SCHOOLING.into(), ..Undo::new("ImproveInitiateGrade", &guid) };
-            new.record(Currency::Nuyen, -Decimal::from(SCHOOLING), &reason, date, undo)
+            new.charge(Currency::Nuyen, -Decimal::from(SCHOOLING), &reason, date, undo)
                 .map_err(|_| format!("schooling costs {SCHOOLING}¥, which is more than there is"))?;
         }
         self.keep_powers(ch, &mut new, &mut Vec::new());
@@ -835,7 +912,7 @@ impl Rules<'_> {
         choice: &str,
         date: &str,
     ) -> Result<Receipt, String> {
-        self.play_only(ch)?;
+        self.may_initiate(ch)?;
         let submersion = what == Lesson::Echo;
         let grade = ch.root.int(if submersion { "submersiongrade" } else { "initiategrade" });
         if grade < 1 {
@@ -931,18 +1008,17 @@ impl Rules<'_> {
         if !(ch.root.flag("adept") && ch.root.flag("magician")) {
             return Err("only mystic adepts buy power points".into());
         }
-        if !self.settings.mystic_adept_buys_points && !self.lenient {
+        if ch.created() && !self.settings.mystic_adept_buys_points && !self.lenient {
             return Err("this game does not let mystic adepts buy power points in play".into());
         }
         let magic = sheet.attribute("MAG").map_or(0, |a| a.total);
-        if ch.root.int("magsplitadept") >= magic {
+        if ch.root.int("magsplitadept") >= magic && !self.lenient {
             return Err("there cannot be more power points than Magic".into());
         }
         Ok(self.settings.karma("karmamysadpp"))
     }
 
     pub fn buy_power_point(&self, ch: &mut Character, date: &str) -> Result<i32, String> {
-        self.play_only(ch)?;
         let sheet = compute(ch, self.settings, self.catalog);
         let cost = self.power_point_cost(ch, &sheet)?;
         let mut new = ch.clone();
@@ -954,10 +1030,46 @@ impl Rules<'_> {
         Ok(cost)
     }
 
+    /// Takes a power point back while the character is being created.
+    pub fn return_power_point(&self, ch: &mut Character) -> Result<(), String> {
+        let there = ch.root.int("magsplitadept");
+        if ch.created() || there < 1 {
+            return Err("there is no power point to take back".into());
+        }
+        ch.root.set("magsplitadept", there - 1);
+        Ok(())
+    }
+
+    /// Takes the last grade back while the character is being created.
+    pub fn return_grade(&self, ch: &mut Character, guid: &str) -> Result<(), String> {
+        if ch.created() {
+            return Err("take back what it cost in the ledger".into());
+        }
+        let mut new = ch.clone();
+        self.take_grade_back(&mut new, guid)?;
+        self.keep_powers(ch, &mut new, &mut Vec::new());
+        *ch = new;
+        Ok(())
+    }
+
+    /// Forgets a spell or complex form that is not a gift.
+    pub fn forget_spell(&self, ch: &mut Character, guid: &str) -> Result<(), String> {
+        let all = ch.items("spells", "spell").chain(ch.items("complexforms", "complexform"));
+        let e = all.into_iter().find(|e| e.text("guid") == guid).ok_or("it is gone already")?;
+        if e.int("grade") != 0 {
+            return Err(format!("{} comes with something else and goes with it", e.text("name")));
+        }
+        drop_from(ch, "spells", guid);
+        drop_from(ch, "complexforms", guid);
+        forget(ch, guid, "");
+        Ok(())
+    }
+
     fn check_points(&self, old: &Character, new: &Character) -> Result<(), String> {
         let of = |ch: &Character| compute(ch, self.settings, self.catalog).power_points.unwrap_or_default();
         let ((before, _), (used, total)) = (of(old), of(new));
-        if used > total && used > before && !self.lenient {
+        // While creating, Magic may come later; the final check looks at it.
+        if used > total && used > before && !self.lenient && new.created() {
             return Err(format!(
                 "this would take {} power points, and there are {}",
                 used.normalize(),
@@ -1129,22 +1241,7 @@ impl Rules<'_> {
         if !ch.root.flag("magenabled") && !self.lenient {
             return Err("only the awakened bond foci".into());
         }
-        let (base, less) = focus_setting(gear);
-        let setting = format!("karma{}", base.to_lowercase().replace(' ', ""));
-        let mut each = Decimal::from(self.settings.karma.get(&setting).copied().unwrap_or(1));
-        let mut extra = Decimal::from(less);
-        for i in
-            ch.items("improvements", "improvement").filter(|i| is_on(i) && i.text("improvedname") == base)
-        {
-            if !i.text("target").is_empty() && !gear.text("extra").contains(i.text("target")) {
-                continue;
-            }
-            match i.text("improvementttype") {
-                "FocusBindingKarmaCost" => extra += i.dec("val"),
-                "FocusBindingKarmaMultiplier" => each += i.dec("val"),
-                _ => {}
-            }
-        }
+        let cost = binding_cost(ch, self.settings, gear);
         let magic = sheet.attribute("MAG").map_or(0, |a| a.total);
         let bonded: Vec<i32> = bonded(ch).iter().map(|g| g.int("rating")).collect();
         if !self.lenient {
@@ -1155,12 +1252,11 @@ impl Rules<'_> {
                 return Err(format!("the force of all bonded foci cannot be over {}", magic * 5));
             }
         }
-        Ok(round_away(Decimal::from(gear.int("rating")) * each + extra).max(0))
+        Ok(cost)
     }
 
     /// Bonds a focus: from now on it works.
     pub fn bond(&self, ch: &mut Character, guid: &str, choice: &str, date: &str) -> Result<Receipt, String> {
-        self.play_only(ch)?;
         let path = items::find(ch, guid).ok_or("it is gone already")?;
         let sheet = compute(ch, self.settings, self.catalog);
         let gear = *items::chain(ch, &path).last().expect("just found");
