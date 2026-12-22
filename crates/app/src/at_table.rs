@@ -431,7 +431,7 @@ fn players(
         card(ui, p, "The campaign", |ui| {
             ui.horizontal(|ui| field(ui, "Name", &mut t.campaign.name, 260.0));
             ui.horizontal(|ui| {
-                if let Some(id) = choose_rules(ui, library, &t.campaign.rules) {
+                if let Some(id) = choose_rules(ui, p, library, &t.campaign.rules) {
                     acts.push(Do::Rules(id));
                 }
             });

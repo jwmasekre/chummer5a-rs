@@ -937,3 +937,16 @@ fn a_party_is_printed() {
     assert!(page.contains("<h1>Munin</h1>") && page.contains("<h1>Glessner</h1>"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn rules_say_how_many_books_they_allow() {
+    let mut h = window(None);
+    click(&mut h, "New runner");
+    let right = |h: &Window, text: &str| -> Vec<f64> {
+        h.get_all_by_label(text).map(|n| n.bounding_box().unwrap().x1).collect()
+    };
+    let one = right(&h, "1 sourcebook");
+    let full = right(&h, "43 sourcebooks");
+    assert_eq!(full.len(), 4);
+    assert!(one.iter().chain(&full).all(|x| (x - full[0]).abs() < 1.0));
+}

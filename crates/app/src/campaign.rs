@@ -15,7 +15,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::app::App;
 use crate::dice_panel::Test;
-use crate::making::STANDARD;
+use crate::making::{books_at_right, STANDARD};
 use crate::seat::{wake, Gm, Play, Seat, Task};
 use crate::theme::{heading, strong, Palette};
 use crate::widgets::{card, nothing};
@@ -67,25 +67,32 @@ pub fn rules_name<'a>(library: &'a Library, id: &str) -> &'a str {
     library.rules(id).map_or("Rules that are not here", |r| r.text("name").trim())
 }
 
-/// A menu with all rules. Returns the one that was chosen.
-pub fn choose_rules(ui: &mut Ui, library: &Library, now: &str) -> Option<String> {
+/// A menu with all rules, which takes the rest of the line. Returns the one that was chosen.
+pub fn choose_rules(ui: &mut Ui, p: &Palette, library: &Library, now: &str) -> Option<String> {
     let mut out = None;
     let r = egui::ComboBox::from_id_salt("rules")
         .selected_text(rules_name(library, now))
         .width(280.0)
         .show_ui(ui, |ui| {
+            ui.set_width(440.0);
             // One's own first.
-            let mut all: Vec<_> =
-                presets(library.base()).map(|r| (r.text("id"), r.text("name").trim())).collect();
-            all.sort_by_key(|r| !library.is_own(r.0));
-            for (id, name) in all {
-                if ui.selectable_label(id == now, name).clicked() {
-                    out = Some(id.to_string());
-                }
+            let mut all: Vec<_> = presets(library.base()).collect();
+            all.sort_by_key(|r| !library.is_own(r.text("id")));
+            for r in all {
+                ui.horizontal(|ui| {
+                    let id = r.text("id");
+                    if ui.selectable_label(id == now, r.text("name").trim()).clicked() {
+                        out = Some(id.to_string());
+                    }
+                    books_at_right(ui, p, r);
+                });
             }
         });
     let l = ui.label("Rules");
     r.response.labelled_by(l.id);
+    if let Some(r) = library.rules(now) {
+        books_at_right(ui, p, r);
+    }
     out
 }
 
@@ -290,7 +297,7 @@ fn lobby(ui: &mut Ui, p: &Palette, app: &mut App) -> Option<Seat> {
                 st.rules = STANDARD.into();
             }
             ui.horizontal(|ui| {
-                if let Some(id) = choose_rules(ui, library, &st.rules) {
+                if let Some(id) = choose_rules(ui, p, library, &st.rules) {
                     st.rules = id;
                 }
             });

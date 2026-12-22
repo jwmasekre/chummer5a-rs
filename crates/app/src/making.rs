@@ -21,6 +21,26 @@ use crate::widgets::{card, nothing, tile, tile_size};
 /// The rules most tables use.
 pub const STANDARD: &str = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
 
+/// How many books some rules allow.
+fn sourcebooks(rules: &Element) -> String {
+    let books = rules.child("books").into_iter().flat_map(|b| b.named("book"));
+    let mut all: Vec<&str> = books.map(|b| b.own_text().trim()).filter(|b| !b.is_empty()).collect();
+    all.sort_unstable();
+    all.dedup();
+    match all.len() {
+        1 => "1 sourcebook".into(),
+        n => format!("{n} sourcebooks"),
+    }
+}
+
+/// The same, at the right end of a line.
+pub fn books_at_right(ui: &mut Ui, p: &Palette, rules: &Element) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(sourcebooks(rules)).small().color(p.dim));
+    });
+}
+
 /// The window that asks how a new character is to be made.
 pub struct Newcomer {
     name: String,
@@ -67,6 +87,7 @@ impl Newcomer {
                             s.text("buildpoints")
                         );
                         ui.label(RichText::new(what).small().color(p.dim));
+                        books_at_right(ui, p, s);
                     });
                 }
             });

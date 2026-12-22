@@ -9,7 +9,7 @@ use chummer_data::Library;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::app::Open;
-use crate::making::STANDARD;
+use crate::making::{books_at_right, STANDARD};
 use crate::theme::{strong, Palette};
 use crate::widgets::{card, nothing};
 
@@ -349,7 +349,7 @@ impl State {
             self.selected = STANDARD.into();
             self.draft = None;
         }
-        egui::SidePanel::left("rules").exact_width(330.0).resizable(false).show_inside(ui, |ui| {
+        egui::SidePanel::left("rules").exact_width(420.0).resizable(false).show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .button("Add rules file…")
@@ -393,10 +393,13 @@ impl State {
                         // One thing at a time: what is changed is saved first.
                         let can = on || self.draft.is_none();
                         let label = egui::SelectableLabel::new(on, r.text("name").trim());
-                        if ui.add_enabled(can, label).clicked() && !on {
-                            self.selected = id.into();
-                            self.notice = None;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(can, label).clicked() && !on {
+                                self.selected = id.into();
+                                self.notice = None;
+                            }
+                            books_at_right(ui, p, r);
+                        });
                     }
                     ui.add_space(8.0);
                 }
