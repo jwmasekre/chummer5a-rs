@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 use crate::bonus::{create, Made, Source};
 use crate::character::{Character, Currency, Undo};
 use crate::dom::Element;
-use crate::engine::{compute, Engine};
+use crate::engine::{compute, Engine, Sheet};
 use crate::shop::{forget, Rules};
 use crate::traits::{contact, drop_from, new, NO_ID};
 
@@ -135,16 +135,15 @@ impl Rules<'_> {
     }
 
     /// The price of one more month (or week, or day).
-    pub fn rent(&self, ch: &Character, guid: &str) -> Decimal {
+    pub fn rent(&self, ch: &Character, sheet: &Sheet, guid: &str) -> Decimal {
         let l = ch.items("lifestyles", "lifestyle").find(|l| l.text("guid") == guid);
-        let sheet = compute(ch, self.settings, self.catalog);
         let e = Engine::new(ch, self.settings, self.catalog);
-        l.map_or(Decimal::ZERO, |l| e.lifestyle_month(l, &sheet, true)).round_dp(2).normalize()
+        l.map_or(Decimal::ZERO, |l| e.lifestyle_month(l, sheet, true)).round_dp(2).normalize()
     }
 
     /// Pays for one more month.
     pub fn pay_rent(&self, ch: &mut Character, guid: &str, date: &str) -> Result<Decimal, String> {
-        let cost = self.rent(ch, guid);
+        let cost = self.rent(ch, &compute(ch, self.settings, self.catalog), guid);
         let mut new = ch.clone();
         let e = item_mut(&mut new, "lifestyles", guid)?;
         e.set("months", e.int("months") + 1);

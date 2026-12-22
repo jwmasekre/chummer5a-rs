@@ -62,6 +62,7 @@ fn every_page_draws_for_every_character() {
         app(&mut h).open_file(&f);
         assert!(app(&mut h).page == Page::Sheet, "{} did not open", f.display());
         for tab in [
+            Tab::Creation,
             Tab::Overview,
             Tab::Skills,
             Tab::Combat,
@@ -224,14 +225,149 @@ fn a_knowledge_skill_is_learned() {
     assert_eq!(had - karma(&mut h), 1.into());
 }
 
+fn budget(h: &mut Harness<'static, Option<App>>) -> chummer_core::budget::Budget {
+    app(h).open.as_ref().unwrap().sheet.budget.clone().expect("not in creation")
+}
+
+/// Opens a tab. Its name may be on the page as well.
+fn turn(h: &mut Harness<'static, Option<App>>, tab: Tab) {
+    app(h).sheet_ui.tab = tab;
+    h.run_steps(3);
+}
+
+/// A new character with these rules, in a folder of its own.
+fn begin(test: &str, rules: &str) -> (Harness<'static, Option<App>>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("chummer-rs-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = window(None);
+    app(&mut h).prefs.folder = Some(dir.clone());
+    click(&mut h, "New runner");
+    write(&mut h, "Street name", "Vex");
+    click(&mut h, rules);
+    click(&mut h, "Begin");
+    assert!(app(&mut h).page == Page::Sheet);
+    (h, dir)
+}
+
 #[test]
-fn unfinished_characters_cannot_shop() {
-    let files = chummer_data::list_characters(&fixtures());
-    let f = files.iter().find(|f| !chummer_data::load_character(f).unwrap().created()).unwrap();
-    let mut h = window(Some(f));
-    click(&mut h, "Combat");
-    assert!(h.query_by_label("Buy a weapon").is_none());
-    assert!(h.query_by_label_contains("Still in creation").is_some());
+fn a_mage_is_made_and_played() {
+    use chummer_core::character::Currency;
+    let (mut h, dir) = begin("mage", "Standard");
+    click(&mut h, "Heritage B");
+    click(&mut h, "Talent A");
+    // Whoever had the letter takes the other one.
+    click(&mut h, "Attributes C");
+    click(&mut h, "Skills D");
+    let all = |h: &mut Harness<'static, Option<App>>, l: &str| h.get_all_by_label(l).count();
+    assert_eq!(all(&mut h, "Resources E"), 1);
+    write(&mut h, "Metatype", "elf");
+    click(&mut h, "Elf");
+    h.get_by_label_contains("Magician -").click();
+    h.run_steps(3);
+    click(&mut h, "Spellcasting");
+    click(&mut h, "Summoning");
+    click(&mut h, "Be this");
+    let b = budget(&mut h);
+    assert_eq!((b.attributes.max, b.skills.max, b.spells.max, b.karma), (16, 22, 10, 25));
+
+    turn(&mut h, Tab::Magic);
+    pick(&mut h, "Tradition", "Hermetic");
+    click(&mut h, "Learn a spell");
+    write(&mut h, "Find", "manabolt");
+    click(&mut h, "Manabolt");
+    assert!(h.query_by_label("one of 10 free ones").is_some());
+    click(&mut h, "Learn");
+    click(&mut h, "Done");
+    assert_eq!((has(&mut h, "spells", "spell", "Manabolt"), budget(&mut h).spells.used), (1, 1));
+    click(&mut h, "Forget Manabolt");
+    assert_eq!(has(&mut h, "spells", "spell", "Manabolt"), 0);
+
+    turn(&mut h, Tab::Overview);
+    click(&mut h, "Raise CHA");
+    click(&mut h, "Raise CHA");
+    click(&mut h, "Raise CHA with karma");
+    click(&mut h, "Lower CHA");
+    let b = budget(&mut h);
+    // One point makes it 4, and from there to 5 it takes 25 karma.
+    assert_eq!((b.attributes.used, b.karma), (1, 0));
+    click(&mut h, "Lower CHA with karma");
+
+    turn(&mut h, Tab::Skills);
+    click(&mut h, "Raise Perception");
+    click(&mut h, "Raise Perception");
+    click(&mut h, "New knowledge skill");
+    click(&mut h, "Language");
+    write(&mut h, "Name", "Sperethiel");
+    click(&mut h, "Learn");
+    click(&mut h, "Sperethiel is native");
+    let sheet = &app(&mut h).open.as_ref().unwrap().sheet;
+    let of = |n: &str| sheet.skills.iter().find(|s| s.name == n).unwrap();
+    assert_eq!((of("Perception").rating, of("Sperethiel").native_language), (2, true));
+    assert_eq!(budget(&mut h).skills.used, 2);
+
+    turn(&mut h, Tab::Contacts);
+    click(&mut h, "New contact");
+    click(&mut h, "Raise loyalty of Someone");
+    assert_eq!(budget(&mut h).contacts.used, 3);
+
+    turn(&mut h, Tab::Combat);
+    click(&mut h, "Buy a weapon");
+    write(&mut h, "Find", "predator v");
+    click(&mut h, "Ares Predator V");
+    click(&mut h, "Buy");
+    click(&mut h, "Done");
+    assert_eq!(budget(&mut h).nuyen, (6000 - 725).into());
+
+    click(&mut h, "Save");
+    let file = dir.join("Vex.chum5");
+    let saved = chummer_data::load_character(&file).unwrap();
+    assert!(!saved.created());
+    assert_eq!(saved.balance(Currency::Nuyen), 5275.into());
+
+    // Points are left, but that is no reason to stop.
+    turn(&mut h, Tab::Creation);
+    click(&mut h, "Start playing");
+    click(&mut h, "Roll 1d6");
+    click(&mut h, "Run the shadows");
+    let o = app(&mut h).open.as_ref().unwrap();
+    assert!(o.ch.created());
+    let money = o.ch.balance(Currency::Nuyen);
+    assert!(money > 5000.into() && money <= 5120.into(), "{money}");
+    click(&mut h, "Save");
+    assert!(chummer_data::load_character(&file).unwrap().created());
+    let before = chummer_data::load_character(&dir.join("Vex (Create Mode).chum5")).unwrap();
+    assert!(!before.created());
+}
+
+#[test]
+fn a_life_is_lived_in_modules() {
+    let (mut h, _) = begin("life", "Life Modules");
+    write(&mut h, "Metatype", "human");
+    click(&mut h, "Human");
+    click(&mut h, "Be this");
+    assert_eq!(budget(&mut h).karma, 750);
+    click(&mut h, "Live through something");
+    click(&mut h, "Confederation of American States: General CAS");
+    let sheet = &app(&mut h).open.as_ref().unwrap().sheet;
+    assert_eq!(sheet.total("CHA"), 1);
+    click(&mut h, "Live it");
+    let sheet = &app(&mut h).open.as_ref().unwrap().sheet;
+    assert_eq!(sheet.total("CHA"), 2);
+    assert_eq!(budget(&mut h).karma, 735);
+    click(&mut h, "Done");
+    click(&mut h, "Remove Confederation of American States: General CAS");
+    assert_eq!(budget(&mut h).karma, 750);
+}
+
+#[test]
+fn new_characters_of_every_kind_draw() {
+    for rules in ["Sum-to-Ten", "Point Buy", "Life Modules"] {
+        let (mut h, _) = begin("draw", rules);
+        for tab in [Tab::Creation, Tab::Overview, Tab::Skills, Tab::Combat, Tab::Gear, Tab::Magic, Tab::Bio] {
+            app(&mut h).sheet_ui.tab = tab;
+            h.run_steps(2);
+        }
+    }
 }
 
 #[test]

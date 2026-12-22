@@ -392,6 +392,35 @@ impl<'a> Rules<'a> {
         out
     }
 
+    /// What a character was made from, as far as the file says: the answers
+    /// are not in it. `None` if nothing was chosen yet.
+    pub fn origin(&self, ch: &Character) -> Option<Origin> {
+        let r = &ch.root;
+        let metatype = self.catalog.by_name("metatypes", "metatypes", r.text("metatype"))?;
+        let mut variants = metatype.child("metavariants").into_iter().flat_map(Element::children);
+        let variant = variants.find(|v| v.text("name") == r.text("metavariant"));
+        // The letter and the list have the same name; the letter is first.
+        let list = r.named("priorityskills").nth(1).into_iter().flat_map(Element::children);
+        let mut o = Origin {
+            metatype: metatype.text("id").into(),
+            metavariant: variant.map_or("", |v| v.text("id")).into(),
+            talent: r.text("prioritytalent").into(),
+            skills: list.map(|s| s.own_text().to_string()).collect(),
+            ..Origin::default()
+        };
+        if by_priority(ch) {
+            let letter = |f: &str| r.text(f).chars().next();
+            o.priorities = Priorities {
+                heritage: letter("prioritymetatype")?,
+                talent: letter("priorityspecial")?,
+                attributes: letter("priorityattributes")?,
+                skills: letter("priorityskills")?,
+                resources: letter("priorityresources")?,
+            };
+        }
+        Some(o)
+    }
+
     /// Makes the character what `o` says, and gives it the points for that.
     /// What does not go with it any more is taken away. Returns effects
     /// that are not applied.

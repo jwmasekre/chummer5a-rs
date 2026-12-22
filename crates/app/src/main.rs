@@ -5,6 +5,8 @@ mod app;
 mod browser;
 mod dice_panel;
 mod learn;
+mod life;
+mod making;
 mod market;
 mod roster;
 mod sheet;

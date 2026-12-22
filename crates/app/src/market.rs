@@ -223,7 +223,7 @@ impl Market {
                     if ui.button("Done").clicked() {
                         open = false;
                     }
-                    let left = format!("{}¥", money(o.ch.balance(Currency::Nuyen)));
+                    let left = format!("{}¥", money(o.left(Currency::Nuyen)));
                     ui.label(RichText::new(left).font(mono(18.0)).color(p.warm));
                 });
             });
@@ -640,13 +640,13 @@ impl Market {
         }
         let quote = &self.quote.as_ref().expect("just made").1;
         ui.add_space(8.0);
-        let balance = o.ch.balance(Currency::Nuyen);
+        let balance = o.left(Currency::Nuyen);
         let waiting = asked.is_some() && choice.is_empty();
         let mut ready = !waiting;
         match &quote.receipt {
             Ok(r) => {
                 let short = r.cost > balance;
-                ready &= !short;
+                ready &= o.can_pay(Currency::Nuyen, r.cost);
                 let color = if short { p.danger } else { p.warm };
                 ui.label(RichText::new(format!("{}¥", money(r.cost))).font(mono(28.0)).color(color));
                 if short {

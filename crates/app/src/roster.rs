@@ -32,6 +32,7 @@ pub struct Roster {
 }
 
 pub enum Action {
+    New,
     Open(PathBuf),
     Folder(PathBuf),
 }
@@ -57,7 +58,9 @@ pub fn portrait(ch: &Character) -> Option<ColorImage> {
 
 pub fn species(ch: &Character) -> String {
     let (kind, variant) = (ch.root.text("metatype"), ch.root.text("metavariant"));
-    if variant.is_empty() || variant == "None" {
+    if kind.is_empty() {
+        "No metatype yet".into()
+    } else if variant.is_empty() || variant == "None" {
         kind.to_string()
     } else {
         format!("{kind} ({variant})")
@@ -134,6 +137,9 @@ impl Roster {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            if ui.button(RichText::new("New runner").color(p.accent)).clicked() {
+                out = Some(Action::New);
+            }
             if ui.button("Choose folder…").clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     out = Some(Action::Folder(dir));

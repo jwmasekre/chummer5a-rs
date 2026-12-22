@@ -2,8 +2,10 @@
 
 use chummer_core::advance::Advance;
 use chummer_core::bonus::Context;
+use chummer_core::budget::by_priority;
 use chummer_core::catalog::Catalog;
-use chummer_core::character::{Currency, Track};
+use chummer_core::character::{Character, Currency, Track};
+use chummer_core::create::Part;
 use chummer_core::dom::Element;
 use chummer_core::engine::{Skill, Stat};
 use chummer_core::items::{self, Kind, Prices};
@@ -17,6 +19,8 @@ use rust_decimal::Decimal;
 use crate::app::Open;
 use crate::dice_panel::Test;
 use crate::learn::{Learn, What};
+use crate::life;
+use crate::making::{self, stepper, Making};
 use crate::market::{Market, Selling};
 use crate::roster::{calling, species};
 use crate::theme::{heading, mono, strong, Palette};
@@ -25,6 +29,8 @@ use crate::widgets::{breakdown, card, monitor, nothing, stat_tile, tile, tile_si
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
+    /// Only for new characters.
+    Creation,
     #[default]
     Overview,
     Skills,
@@ -38,7 +44,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 9] = [
+    const ALL: [(Tab, &'static str); 10] = [
+        (Tab::Creation, "Creation"),
         (Tab::Overview, "Overview"),
         (Tab::Skills, "Skills"),
         (Tab::Combat, "Combat"),
@@ -59,8 +66,18 @@ pub struct Notice {
     pub more: Vec<String>,
 }
 
+/// A change to the character. Returns effects that are not applied.
+type Deed = Box<dyn FnOnce(&Rules, &mut Character) -> Result<Vec<String>, String>>;
+
+impl Act {
+    pub fn run(f: impl FnOnce(&Rules, &mut Character) -> Result<Vec<String>, String> + 'static) -> Act {
+        Act::Do(Box::new(f))
+    }
+}
+
 /// Something asked for while the sheet was drawn.
-enum Act {
+pub enum Act {
+    Do(Deed),
     Buy(&'static [Kind]),
     /// Guid and name.
     AddTo(String, String),
@@ -97,7 +114,10 @@ pub fn spend(o: &mut Open, catalog: &Catalog, a: &Advance, lenient: bool) -> Not
     o.edit(catalog, |ch| result = rules.advance(ch, a, &crate::store::now()));
     match result {
         Ok(cost) => {
-            let text = format!("Done, for {cost} karma. The ledger can undo it.");
+            let text = match o.ch.created() {
+                true => format!("Done, for {cost} karma. The ledger can undo it."),
+                false => "Done.".into(),
+            };
             Notice { text, bad: false, more: Vec::new() }
         }
         Err(e) => Notice { text: format!("That did not work: {e}."), bad: true, more: Vec::new() },
@@ -108,7 +128,29 @@ fn act(st: &mut State, o: &mut Open, catalog: &Catalog, act: Act) {
     let settings = o.settings.clone();
     let rules = Rules::new(&settings, catalog);
     st.notice = None;
+    let creating = !o.ch.created();
     match act {
+        Act::Do(f) => {
+            let mut result = Ok(Vec::new());
+            o.edit(catalog, |ch| result = f(&rules, ch));
+            st.notice = match result {
+                Ok(more) if more.is_empty() => None,
+                Ok(more) => Some(Notice { text: "Done, but not all of it counts.".into(), bad: false, more }),
+                Err(e) => {
+                    Some(Notice { text: format!("That did not work: {e}."), bad: true, more: Vec::new() })
+                }
+            };
+        }
+        // Nothing was paid yet, so there is nothing to sell or to lose.
+        Act::Sell(guid, _) if creating => {
+            self::act(st, o, catalog, Act::run(move |rules, ch| rules.remove(ch, &guid).map(|_| Vec::new())))
+        }
+        Act::Ask(Asking::Drop(guid, _)) if creating => {
+            let gone = move |rules: &Rules, ch: &mut Character| {
+                rules.remove_quality(ch, &guid, true, "").map(|_| Vec::new())
+            };
+            self::act(st, o, catalog, Act::run(gone))
+        }
         Act::Buy(kinds) => st.market = Some(Market::new(kinds)),
         Act::AddTo(guid, name) => {
             let kinds = takes(&o.ch, catalog, &guid);
@@ -168,6 +210,7 @@ fn act(st: &mut State, o: &mut Open, catalog: &Catalog, act: Act) {
             });
             st.notice = match result {
                 Ok(None) => None,
+                Ok(Some(_)) if creating => None,
                 Ok(Some(cost)) => {
                     let text = format!("One more power point, for {cost} karma.");
                     Some(Notice { text, bad: false, more: Vec::new() })
@@ -196,6 +239,7 @@ fn act(st: &mut State, o: &mut Open, catalog: &Catalog, act: Act) {
 }
 
 pub struct State {
+    making: Making,
     market: Option<Market>,
     selling: Option<Selling>,
     learn: Option<Learn>,
@@ -212,9 +256,18 @@ pub struct State {
     portrait: Option<Option<egui::TextureHandle>>,
 }
 
+impl State {
+    /// Where to start with a character.
+    pub fn new(o: &Open) -> State {
+        let new = !o.ch.created();
+        State { tab: if new { Tab::Creation } else { Tab::Overview }, all_skills: new, ..State::default() }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         State {
+            making: Making::default(),
             market: None,
             selling: None,
             learn: None,
@@ -240,10 +293,11 @@ pub fn show(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Ca
     for w in &o.warnings {
         ui.label(RichText::new(w).color(p.warm));
     }
-    if !o.ch.created() {
-        let text =
-            "Still in creation: buying and karma work once Chummer has moved this character to career mode.";
-        ui.label(RichText::new(text).color(p.warm));
+    let creating = !o.ch.created();
+    if creating {
+        making::bar(ui, p, o);
+    } else if st.tab == Tab::Creation {
+        st.tab = Tab::Overview;
     }
     if let Some(n) = &st.notice {
         let mut close = false;
@@ -259,7 +313,10 @@ pub fn show(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Ca
         }
     }
     ui.horizontal_wrapped(|ui| {
-        for (tab, name) in Tab::ALL {
+        // The ledger starts with play.
+        for (tab, name) in
+            Tab::ALL.into_iter().filter(|t| t.0 != if creating { Tab::Ledger } else { Tab::Creation })
+        {
             ui.selectable_value(&mut st.tab, tab, name);
         }
     });
@@ -270,15 +327,16 @@ pub fn show(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Ca
         // room for the scroll bar
         ui.set_width(ui.available_width() - 8.0);
         match st.tab {
+            Tab::Creation => making::page(ui, p, &mut st.making, o, catalog, &mut acts),
             Tab::Overview => overview(ui, p, o, catalog, &mut test, &mut acts),
             Tab::Skills => skills(ui, p, st, o, &mut test, &mut acts),
             Tab::Combat => combat(ui, p, o, catalog, &mut test, &mut acts),
             Tab::Gear => gear(ui, p, o, catalog, &mut acts),
             Tab::Vehicles => garage(ui, p, o, catalog, &mut acts),
             Tab::Magic => magic(ui, p, o, catalog, &mut acts),
-            Tab::Contacts => contacts(ui, p, o),
+            Tab::Contacts => life::contacts(ui, p, o, &mut acts),
             Tab::Ledger => ledger(ui, p, st, o, catalog, &mut acts),
-            Tab::Bio => dossier(ui, p, o),
+            Tab::Bio => life::dossier(ui, p, o, &mut acts),
         }
     });
     for a in acts {
@@ -290,6 +348,9 @@ pub fn show(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Ca
     }
     if st.selling.as_mut().is_some_and(|m| !m.show(&ctx, p, o, catalog, &mut st.notice)) {
         st.selling = None;
+    }
+    if st.making.modules.as_mut().is_some_and(|m| !m.show(&ctx, p, o, catalog, &mut st.notice)) {
+        st.making.modules = None;
     }
     if st.learn.as_mut().is_some_and(|m| !m.show(&ctx, p, o, catalog, &mut st.notice)) {
         st.learn = None;
@@ -315,7 +376,7 @@ fn raise(
     let Some(cost) = cost.filter(|_| o.ch.created()) else {
         return;
     };
-    let enough = Decimal::from(cost) <= o.ch.balance(Currency::Karma);
+    let enough = o.can_pay(Currency::Karma, cost.into());
     let r =
         ui.add_enabled(enough, egui::Button::new(RichText::new(format!("+1 for {cost}")).small()).small());
     let label = format!("Raise {what}");
@@ -363,8 +424,8 @@ fn header(ui: &mut Ui, p: &Palette, st: &mut State, o: &Open) {
                     ui.label(RichText::new(v).font(mono(16.0)).color(p.warm));
                     ui.add_space(10.0);
                 };
-                figure(ui, "Karma", money(o.ch.balance(Currency::Karma)));
-                figure(ui, "Nuyen", format!("{}¥", money(o.ch.balance(Currency::Nuyen))));
+                figure(ui, "Karma", money(o.left(Currency::Karma)));
+                figure(ui, "Nuyen", format!("{}¥", money(o.left(Currency::Nuyen))));
                 figure(ui, "Essence", format!("{:.2}", o.sheet.essence));
                 figure(ui, "Street cred", o.sheet.street_cred.to_string());
                 figure(ui, "Notoriety", o.sheet.notoriety.to_string());
@@ -396,6 +457,9 @@ fn overview(
     acts: &mut Vec<Act>,
 ) {
     card(ui, p, "Attributes", |ui| {
+        if !o.ch.created() {
+            making::legend(ui, p, by_priority(&o.ch));
+        }
         let size = tile_size(ui, 84.0, 82.0);
         ui.horizontal_wrapped(|ui| {
             for a in o.sheet.attributes.iter().filter(|a| attribute_shown(o, &a.abbrev)) {
@@ -404,7 +468,8 @@ fn overview(
                 } else {
                     format!("{} natural", a.natural)
                 };
-                let room = if o.ch.created() { 26.0 } else { 0.0 };
+                let points = by_priority(&o.ch);
+                let room = if o.ch.created() || !points { 28.0 } else { 56.0 };
                 let layout = egui::Layout::top_down(egui::Align::Center);
                 ui.allocate_ui_with_layout(size + Vec2::new(0.0, room), layout, |ui| {
                     tile(ui, p, size, &a.abbrev, &a.total.to_string(), &sub, false).on_hover_ui(|ui| {
@@ -412,6 +477,12 @@ fn overview(
                         ui.label(format!("Maximum {}, augmented {}", a.max, a.augmented_max));
                     });
                     raise(ui, o, &a.abbrev, a.raise, || Advance::Attribute(a.abbrev.clone()), acts);
+                    if !o.ch.created() {
+                        ui.vertical(|ui| {
+                            let part = Part::Attribute(a.abbrev.clone());
+                            stepper(ui, p, o, &part, &a.abbrev, points, acts);
+                        });
+                    }
                 });
             }
         });
@@ -538,7 +609,7 @@ fn overview(
 }
 
 /// A small button with a name for screen readers and tests.
-fn little(ui: &mut Ui, text: &str, name: String, on: bool) -> egui::Response {
+pub fn little(ui: &mut Ui, text: &str, name: String, on: bool) -> egui::Response {
     let r = ui.add_enabled(on, egui::Button::new(RichText::new(text).font(mono(13.0))).small());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, &name));
     r
@@ -546,13 +617,11 @@ fn little(ui: &mut Ui, text: &str, name: String, on: bool) -> egui::Response {
 
 fn qualities(ui: &mut Ui, p: &Palette, o: &Open, acts: &mut Vec<Act>) {
     card(ui, p, "Qualities", |ui| {
-        if o.ch.created() {
-            ui.horizontal(|ui| {
-                if ui.button("Gain a quality").clicked() {
-                    acts.push(Act::Pick(Pick::Quality));
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui.button("Gain a quality").clicked() {
+                acts.push(Act::Pick(Pick::Quality));
+            }
+        });
         ui.columns(2, |cols| {
             for (ui, kind) in cols.iter_mut().zip(["Positive", "Negative"]) {
                 let color = if kind == "Positive" { p.accent } else { p.warm };
@@ -566,23 +635,25 @@ fn qualities(ui: &mut Ui, p: &Palette, o: &Open, acts: &mut Vec<Act>) {
                     }
                     // Levels are the same quality more than once.
                     let levels: Vec<&Element> = all().filter(|x| titled(x) == name).collect();
-                    let given = |q: &&&Element| q.text("qualitysource") != "Selected";
+                    let given = |q: &&&Element| match q.text("qualitysource") {
+                        "Selected" | "LifeModule" => false,
+                        "MetatypeRemovable" => o.ch.created(),
+                        _ => true,
+                    };
                     let bought = levels.iter().rev().find(|q| !given(q));
                     ui.horizontal(|ui| {
-                        if o.ch.created() {
-                            match bought {
-                                Some(q) => {
-                                    if little(ui, "x", format!("Remove {name}"), true)
-                                        .on_hover_text("Buy it off or take it away")
-                                        .clicked()
-                                    {
-                                        let drop = Asking::Drop(q.text("guid").into(), name.clone());
-                                        acts.push(Act::Ask(drop));
-                                    }
+                        match bought {
+                            Some(q) => {
+                                if little(ui, "x", format!("Remove {name}"), true)
+                                    .on_hover_text("Buy it off or take it away")
+                                    .clicked()
+                                {
+                                    let drop = Asking::Drop(q.text("guid").into(), name.clone());
+                                    acts.push(Act::Ask(drop));
                                 }
-                                None => {
-                                    ui.add_space(35.0);
-                                }
+                            }
+                            None => {
+                                ui.add_space(35.0);
                             }
                         }
                         let mut text = name.clone();
@@ -625,7 +696,7 @@ fn skills(ui: &mut Ui, p: &Palette, st: &mut State, o: &Open, test: &mut Option<
             egui::TextEdit::singleline(&mut st.skill_filter).hint_text("Find a skill").desired_width(220.0),
         );
         ui.checkbox(&mut st.all_skills, "Show skills without a rating");
-        if o.ch.created() && ui.button("New knowledge skill").clicked() {
+        if ui.button("New knowledge skill").clicked() {
             acts.push(Act::Learn(What::Knowledge));
         }
     });
@@ -641,19 +712,32 @@ fn skills(ui: &mut Ui, p: &Palette, st: &mut State, o: &Open, test: &mut Option<
         .iter()
         .filter(|g| g.name.to_lowercase().contains(&filter))
         .filter(|g| g.rating > 0 && !g.broken || st.all_skills)
+        .filter(|g| o.sheet.skills.iter().any(|k| k.group == g.name && k.enabled))
         .collect();
     if !groups.is_empty() {
+        let creating = !o.ch.created();
         card(ui, p, "Skill groups", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for g in groups {
+            if creating {
+                making::legend(ui, p, by_priority(&o.ch));
+            }
+            let across = (ui.available_width() / if creating { 345.0 } else { 230.0 }).max(1.0) as usize;
+            egui::Grid::new("groups").num_columns(across * 3).spacing([10.0, 4.0]).show(ui, |ui| {
+                for (i, g) in groups.into_iter().enumerate() {
+                    ui.label(RichText::new(&g.name).font(strong(17.0)));
+                    let text = if g.broken { "broken".into() } else { g.rating.to_string() };
+                    ui.label(RichText::new(text).font(mono(15.0)).color(p.accent));
+                    let what = format!("{} group", g.name);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&g.name).font(strong(17.0)));
-                        let text = if g.broken { "broken up".into() } else { g.rating.to_string() };
-                        ui.label(RichText::new(text).font(mono(15.0)).color(p.accent));
-                        let what = format!("{} group", g.name);
                         raise(ui, o, &what, g.raise, || Advance::SkillGroup(g.guid.clone()), acts);
+                        if creating {
+                            let part = Part::SkillGroup(g.guid.clone());
+                            stepper(ui, p, o, &part, &what, by_priority(&o.ch), acts);
+                        }
                         ui.add_space(14.0);
                     });
+                    if (i + 1) % across == 0 {
+                        ui.end_row();
+                    }
                 }
             });
         });
@@ -667,7 +751,12 @@ fn skills(ui: &mut Ui, p: &Palette, st: &mut State, o: &Open, test: &mut Option<
                     nothing(ui, p, "No skills to show.");
                 }
                 // The name takes what the fixed parts of a row leave.
-                let name = (ui.available_width() - 290.0).max(90.0);
+                let fixed = match (o.ch.created(), knowledge) {
+                    (true, _) => 290.0,
+                    (false, false) => 370.0,
+                    (false, true) => 440.0,
+                };
+                let name = (ui.available_width() - fixed).max(90.0);
                 egui::Grid::new(knowledge).num_columns(4).striped(true).min_col_width(30.0).show(ui, |ui| {
                     for k in list {
                         skill_row(ui, p, o, k, name, test, acts);
@@ -715,6 +804,24 @@ fn skill_row(
                         limit: None,
                     });
                 }
+                if !o.ch.created() && little(ui, "x", format!("Remove {name} of {}", k.name), true).clicked()
+                {
+                    let (guid, name) = (k.guid.clone(), name.clone());
+                    acts.push(Act::run(move |rules, ch| {
+                        rules.unspecialize(ch, &guid, &name).map(|()| Vec::new())
+                    }));
+                }
+            }
+            if !o.ch.created() && by_priority(&o.ch) && k.paid_specializations() > 0 {
+                let mut on = k.specializes_with_karma();
+                let r = ui.checkbox(&mut on, RichText::new("karma").small());
+                if r.on_hover_text("Pay the specializations with karma, not skill points").clicked() {
+                    let guid = k.guid.clone();
+                    acts.push(Act::run(move |rules, ch| {
+                        rules.specialize_with_karma(ch, &guid, on);
+                        Ok(Vec::new())
+                    }));
+                }
             }
         });
     });
@@ -728,7 +835,35 @@ fn skill_row(
     // A cell even when there is no button, so the columns stay in line.
     ui.horizontal(|ui| {
         raise(ui, o, &k.name, k.raise, || Advance::Skill(k.guid.clone()), acts);
-        if let Some(cost) = k.specialize.filter(|_| o.ch.created()) {
+        if !o.ch.created() {
+            if k.knowledge {
+                let guid = k.guid.clone();
+                if little(ui, "x", format!("Forget {}", k.name), true).clicked() {
+                    acts.push(Act::run(move |rules, ch| {
+                        rules.drop_knowledge(ch, &guid);
+                        Ok(Vec::new())
+                    }));
+                }
+            }
+            if k.category == "Language" {
+                let mut on = k.native_language;
+                let r = ui.checkbox(&mut on, RichText::new("native").small());
+                let label = format!("{} is native", k.name);
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &label));
+                if r.clicked() {
+                    let guid = k.guid.clone();
+                    acts.push(Act::run(move |rules, ch| {
+                        rules.set_native(ch, &guid, on).map(|()| Vec::new())
+                    }));
+                }
+            }
+            if !k.native_language {
+                let points = k.knowledge || by_priority(&o.ch);
+                stepper(ui, p, o, &Part::Skill(k.guid.clone()), &k.name, points, acts);
+            }
+        }
+        let may = o.ch.created() || k.learned > 0 && !k.native_language;
+        if let Some(cost) = k.specialize.filter(|_| may) {
             let r =
                 ui.add(egui::Button::new(RichText::new("+ spec").small().color(p.dim)).small().frame(false));
             let label = format!("Specialize {}", k.name);
@@ -772,7 +907,7 @@ fn combat(
             ("Armor", "armors", "armor", &[Kind::Armor], "No armor."),
         ]) {
             card(ui, p, title, |ui| {
-                buy_button(ui, o, if list == "weapons" { "Buy a weapon" } else { "Buy armor" }, kind, acts);
+                buy_button(ui, if list == "weapons" { "Buy a weapon" } else { "Buy armor" }, kind, acts);
                 tree(
                     &mut Shelf { p, o, catalog, acts: Some(acts) },
                     ui,
@@ -960,7 +1095,7 @@ fn ammo(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, w: &Weapon, acts:
             }
             if all.is_empty() {
                 ui.label("There is no ammunition for it.");
-                if o.ch.created() && ui.button("Buy some").clicked() {
+                if ui.button("Buy some").clicked() {
                     did = Some(Act::Buy(&[Kind::Gear]));
                 }
             }
@@ -983,15 +1118,13 @@ fn ammo(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, w: &Weapon, acts:
     }
 }
 
-fn buy_button(ui: &mut Ui, o: &Open, text: &str, kinds: &'static [Kind], acts: &mut Vec<Act>) {
-    if o.ch.created() {
-        // In a row, or it would be as wide as the card.
-        ui.horizontal(|ui| {
-            if ui.button(text).clicked() {
-                acts.push(Act::Buy(kinds));
-            }
-        });
-    }
+fn buy_button(ui: &mut Ui, text: &str, kinds: &'static [Kind], acts: &mut Vec<Act>) {
+    // In a row, or it would be as wide as the card.
+    ui.horizontal(|ui| {
+        if ui.button(text).clicked() {
+            acts.push(Act::Buy(kinds));
+        }
+    });
 }
 
 /// What the item lists are drawn with. Without `acts` they only show.
@@ -1013,17 +1146,15 @@ impl Shelf<'_> {
         }
         let r = ui.menu_button(RichText::new("...").font(mono(13.0)), |ui| {
             let mut did = None;
-            if o.ch.created() {
-                if !takes(&o.ch, catalog, guid).is_empty() && ui.button("Add something to it").clicked() {
-                    did = Some(Act::AddTo(guid.into(), name.into()));
-                }
-                // Parts that came with something go when it goes.
-                let fists = e.name == "weapon" && name == "Unarmed Attack";
-                let part =
-                    e.flag("included") || e.name == "weapon" && !e.text("parentid").is_empty() || fists;
-                if !part && ui.button("Sell or throw away").clicked() {
-                    did = Some(Act::Sell(guid.into(), name.into()));
-                }
+            if !takes(&o.ch, catalog, guid).is_empty() && ui.button("Add something to it").clicked() {
+                did = Some(Act::AddTo(guid.into(), name.into()));
+            }
+            // Parts that came with something go when it goes.
+            let fists = e.name == "weapon" && name == "Unarmed Attack";
+            let part = e.flag("included") || e.name == "weapon" && !e.text("parentid").is_empty() || fists;
+            let sell = if o.ch.created() { "Sell or throw away" } else { "Remove" };
+            if !part && ui.button(sell).clicked() {
+                did = Some(Act::Sell(guid.into(), name.into()));
             }
             if e.child("equipped").is_some() {
                 let on = e.flag("equipped");
@@ -1139,7 +1270,7 @@ fn gear(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<Ac
     let list = |section: &str, name: &'static str| o.ch.items(section, name).collect::<Vec<_>>();
     ui.columns(2, |cols| {
         card(&mut cols[0], p, "Gear", |ui| {
-            buy_button(ui, o, "Buy gear", &[Kind::Gear], acts);
+            buy_button(ui, "Buy gear", &[Kind::Gear], acts);
             tree(
                 &mut Shelf { p, o, catalog, acts: Some(acts) },
                 ui,
@@ -1150,30 +1281,18 @@ fn gear(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<Ac
         });
         let ui = &mut cols[1];
         card(ui, p, "Cyberware and bioware", |ui| {
-            buy_button(ui, o, "Buy ware", &[Kind::Cyberware, Kind::Bioware], acts);
+            buy_button(ui, "Buy ware", &[Kind::Cyberware, Kind::Bioware], acts);
             let ware = list("cyberwares", "cyberware");
             tree(&mut Shelf { p, o, catalog, acts: Some(acts) }, ui, ware, "ware", "All flesh.")
         });
-        card(ui, p, "Lifestyles", |ui| {
-            for l in list("lifestyles", "lifestyle") {
-                let months = l.int("months");
-                let unit = l.text("increment").to_lowercase();
-                let unit = if unit.is_empty() { "month".into() } else { unit };
-                let s = if months == 1 { "" } else { "s" };
-                ui.label(format!(
-                    "{} ({}), {months} {unit}{s} paid",
-                    l.text("name"),
-                    l.text("baselifestyle")
-                ));
-            }
-        });
+        life::lifestyles(ui, p, o, catalog, acts);
     });
 }
 
 /// The garage: every vehicle with its numbers, its slots and what is in it.
 fn garage(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<Act>) {
     card(ui, p, "Vehicles and drones", |ui| {
-        buy_button(ui, o, "Buy a vehicle or drone", &[Kind::Vehicle], acts);
+        buy_button(ui, "Buy a vehicle or drone", &[Kind::Vehicle], acts);
         if o.ch.items("vehicles", "vehicle").next().is_none() {
             nothing(ui, p, "No wheels, no wings.");
         }
@@ -1236,7 +1355,15 @@ fn garage(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<
 /// A table's title, its rows, and the heading and field of each column.
 type Section<'a> = (&'a str, Vec<&'a Element>, &'a [(&'a str, &'a str)]);
 
-fn table(ui: &mut Ui, p: &Palette, title: &str, rows: Vec<&Element>, columns: &[(&str, &str)]) {
+/// With `acts` spells and forms can be taken away again.
+fn table(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    rows: Vec<&Element>,
+    columns: &[(&str, &str)],
+    mut acts: Option<&mut Vec<Act>>,
+) {
     if rows.is_empty() {
         return;
     }
@@ -1250,7 +1377,18 @@ fn table(ui: &mut Ui, p: &Palette, title: &str, rows: Vec<&Element>, columns: &[
                 }
                 ui.end_row();
                 for e in rows {
-                    ui.label(RichText::new(titled(e)).font(strong(17.0)));
+                    ui.horizontal(|ui| {
+                        let learned = matches!(&*e.name, "spell" | "complexform");
+                        if let Some(acts) = acts.as_mut().filter(|_| learned) {
+                            if little(ui, "x", format!("Forget {}", titled(e)), true).clicked() {
+                                let guid = e.text("guid").to_string();
+                                acts.push(Act::run(move |rules, ch| {
+                                    rules.forget_spell(ch, &guid).map(|()| Vec::new())
+                                }));
+                            }
+                        }
+                        ui.label(RichText::new(titled(e)).font(strong(17.0)));
+                    });
                     for (_, field) in columns {
                         ui.label(e.text(field));
                     }
@@ -1269,7 +1407,7 @@ fn magic(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<A
     let powers = list("powers", "power");
     let is = |what: &str| o.ch.root.flag(what);
     let magical = is("magenabled") || is("resenabled") || is("magician") || is("adept") || is("technomancer");
-    let sections: [Section; 6] = [
+    let sections: [Section; 5] = [
         (
             "Spells",
             list("spells", "spell"),
@@ -1293,7 +1431,6 @@ fn magic(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<A
         ),
         ("A.I. programs", list("aiprograms", "aiprogram"), &[]),
         ("Critter powers", list("critterpowers", "critterpower"), &[("Type", "type"), ("Range", "range")]),
-        ("Martial arts", list("martialarts", "martialart"), &[]),
     ];
     let empty = sections.iter().all(|s| s.1.is_empty())
         && tradition.is_none()
@@ -1302,15 +1439,13 @@ fn magic(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<A
         && powers.is_empty();
     if empty && !magical {
         nothing(ui, p, "No magic, no Resonance: just chrome and attitude.");
+        life::martial_arts(ui, p, o, catalog, acts);
         return;
     }
-    let play = o.ch.created();
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
         card(ui, p, calling(&o.ch), |ui| {
-            if let Some(t) = tradition {
-                ui.label(format!("Tradition: {}, drain {}", t.text("name"), t.text("drain")));
-            }
+            life::tradition(ui, p, o, catalog, acts);
             for m in mentors {
                 let name = RichText::new(format!("Mentor: {}", m.text("name")));
                 ui.label(name.font(strong(17.0)).color(p.accent));
@@ -1322,16 +1457,14 @@ fn magic(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<A
                 }
                 ui.label(RichText::new(m.text("disadvantage")).color(p.dim));
             }
-            if play {
-                ui.horizontal_wrapped(|ui| {
-                    if is("magician") && ui.button("Learn a spell").clicked() {
-                        acts.push(Act::Learn(What::Spell));
-                    }
-                    if is("technomancer") && ui.button("Learn a complex form").clicked() {
-                        acts.push(Act::Learn(What::ComplexForm));
-                    }
-                });
-            }
+            ui.horizontal_wrapped(|ui| {
+                if is("magician") && ui.button("Learn a spell").clicked() {
+                    acts.push(Act::Learn(What::Spell));
+                }
+                if is("technomancer") && ui.button("Learn a complex form").clicked() {
+                    acts.push(Act::Learn(What::ComplexForm));
+                }
+            });
         });
         let ui = &mut cols[1];
         if is("magenabled") || o.ch.root.int("initiategrade") > 0 {
@@ -1348,8 +1481,9 @@ fn magic(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, acts: &mut Vec<A
         focus_card(ui, p, o, &foci, acts);
     }
     for (title, rows, columns) in sections {
-        table(ui, p, title, rows, columns);
+        table(ui, p, title, rows, columns, (!o.ch.created()).then_some(&mut *acts));
     }
+    life::martial_arts(ui, p, o, catalog, acts);
 }
 
 /// Initiation or submersion: the grades and what they have taught.
@@ -1359,7 +1493,11 @@ fn grades(ui: &mut Ui, p: &Palette, o: &Open, submersion: bool, acts: &mut Vec<A
     let grade = o.ch.root.int(field);
     let kind = if submersion { "Echo" } else { "Metamagic" };
     card(ui, p, &format!("{title}: grade {grade}"), |ui| {
-        let play = o.ch.created();
+        // Not every table lets new characters initiate.
+        let play = o.ch.created() || o.settings.creation.initiation;
+        if !play {
+            nothing(ui, p, "With these rules this waits until the character is in play.");
+        }
         if play {
             ui.horizontal_wrapped(|ui| {
                 if ui.button(if submersion { "Submerge" } else { "Initiate" }).clicked() {
@@ -1383,6 +1521,14 @@ fn grades(ui: &mut Ui, p: &Palette, o: &Open, submersion: bool, acts: &mut Vec<A
                     }
                 }
             });
+        }
+        let steps = o.ch.items("initiationgrades", "initiationgrade");
+        let last = steps.filter(|g| g.flag("res") == submersion).max_by_key(|g| g.int("grade"));
+        if let Some(g) = last.filter(|_| !o.ch.created()) {
+            if ui.button("Take the last grade back").clicked() {
+                let guid = g.text("guid").to_string();
+                acts.push(Act::run(move |rules, ch| rules.return_grade(ch, &guid).map(|()| Vec::new())));
+            }
         }
         let mut learned: Vec<(&Element, String)> = Vec::new();
         for m in o.ch.items("metamagics", "metamagic").filter(|m| m.text("improvementsource") == kind) {
@@ -1430,10 +1576,13 @@ fn adept(ui: &mut Ui, p: &Palette, o: &Open, catalog: &Catalog, powers: &[&Eleme
             if o.ch.root.flag("adept") && ui.button("Add a power").clicked() {
                 acts.push(Act::Pick(Pick::Power));
             }
-            if let (true, Ok(cost)) = (o.ch.created(), rules.power_point_cost(&o.ch, &o.sheet)) {
+            if let Ok(cost) = rules.power_point_cost(&o.ch, &o.sheet) {
                 if ui.button(format!("Buy a power point ({cost} karma)")).clicked() {
                     acts.push(Act::PowerPoint);
                 }
+            }
+            if !o.ch.created() && o.ch.root.int("magsplitadept") > 0 && ui.button("Take one back").clicked() {
+                acts.push(Act::run(|rules, ch| rules.return_power_point(ch).map(|()| Vec::new())));
             }
         });
         if powers.is_empty() {
@@ -1495,19 +1644,17 @@ fn focus_card(ui: &mut Ui, p: &Palette, o: &Open, foci: &[&Element], acts: &mut 
         for f in foci {
             ui.horizontal(|ui| {
                 let (name, guid, on) = (titled(f), f.text("guid").to_string(), f.flag("bonded"));
-                if o.ch.created() {
-                    let text = if on { "Unbond" } else { "Bond" };
-                    let r = ui.add_sized([74.0, 24.0], egui::Button::new(text));
-                    let label = format!("{text} {name}");
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
-                    let r = if on { r.on_hover_text("It stops working, and the karma is lost") } else { r };
-                    if r.clicked() {
-                        acts.push(if on {
-                            Act::Unbond(guid)
-                        } else {
-                            Act::Ask(Asking::Bond(Bond::new(&guid, &name)))
-                        });
-                    }
+                let text = if on { "Unbond" } else { "Bond" };
+                let r = ui.add_sized([74.0, 24.0], egui::Button::new(text));
+                let label = format!("{text} {name}");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                let r = if on { r.on_hover_text("It stops working, and the karma is lost") } else { r };
+                if r.clicked() {
+                    acts.push(if on {
+                        Act::Unbond(guid)
+                    } else {
+                        Act::Ask(Asking::Bond(Bond::new(&guid, &name)))
+                    });
                 }
                 let color = if on { p.accent } else { p.text };
                 ui.label(RichText::new(name).font(strong(17.0)).color(color));
@@ -1520,31 +1667,7 @@ fn focus_card(ui: &mut Ui, p: &Palette, o: &Open, foci: &[&Element], acts: &mut 
     });
 }
 
-fn contacts(ui: &mut Ui, p: &Palette, o: &Open) {
-    let contacts: Vec<&Element> = o.ch.items("contacts", "contact").collect();
-    if contacts.is_empty() {
-        nothing(ui, p, "No contacts. Trust no one.");
-    }
-    table(
-        ui,
-        p,
-        "Contacts",
-        contacts,
-        &[
-            ("Role", "role"),
-            ("Location", "location"),
-            ("Connection", "connection"),
-            ("Loyalty", "loyalty"),
-            ("Type", "type"),
-        ],
-    );
-}
-
 fn ledger(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Catalog, acts: &mut Vec<Act>) {
-    if !o.ch.created() {
-        nothing(ui, p, "Karma and nuyen are logged once a character is out of creation.");
-        return;
-    }
     card(ui, p, "Add an entry", |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut st.currency, Currency::Karma, "Karma");
@@ -1617,43 +1740,6 @@ fn ledger(ui: &mut Ui, p: &Palette, st: &mut State, o: &mut Open, catalog: &Cata
             });
         }
     });
-}
-
-fn dossier(ui: &mut Ui, p: &Palette, o: &Open) {
-    let r = &o.ch.root;
-    card(ui, p, "Vitals", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (name, field) in [
-                ("Name", "name"),
-                ("Gender", "sex"),
-                ("Age", "age"),
-                ("Height", "height"),
-                ("Weight", "weight"),
-                ("Hair", "hair"),
-                ("Eyes", "eyes"),
-                ("Skin", "skin"),
-                ("Player", "playername"),
-            ] {
-                if !r.text(field).trim().is_empty() {
-                    ui.label(RichText::new(name).color(p.dim));
-                    ui.label(RichText::new(r.text(field)).font(strong(17.0)));
-                    ui.add_space(12.0);
-                }
-            }
-        });
-    });
-    let texts = [
-        ("Description", "description"),
-        ("Background", "background"),
-        ("Concept", "concept"),
-        ("Notes", "notes"),
-        ("Game notes", "gamenotes"),
-    ];
-    for (name, field) in texts {
-        if !r.text(field).trim().is_empty() {
-            card(ui, p, name, |ui| ui.label(r.text(field)));
-        }
-    }
 }
 
 #[cfg(test)]

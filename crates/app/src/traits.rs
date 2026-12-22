@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 
 use crate::app::Open;
 use crate::market::changes;
-use crate::sheet::Notice;
+use crate::sheet::{money, Notice};
 use crate::theme::{heading, mono, strong, Palette};
 use crate::widgets::nothing;
 
@@ -60,7 +60,7 @@ impl Pick {
 
 /// Shows questions and takes the answers. Later questions can depend on the
 /// earlier ones, so they come up one after the other.
-fn ask(ui: &mut Ui, p: &Palette, questions: &[Choice], answers: &mut Vec<String>) {
+pub fn ask(ui: &mut Ui, p: &Palette, questions: &[Choice], answers: &mut Vec<String>) {
     answers.resize(questions.len(), String::new());
     for (i, q) in questions.iter().enumerate() {
         let before = answers[i].clone();
@@ -96,15 +96,15 @@ fn ask(ui: &mut Ui, p: &Palette, questions: &[Choice], answers: &mut Vec<String>
     }
 }
 
-fn answered(questions: &[Choice], answers: &[String]) -> bool {
+pub fn answered(questions: &[Choice], answers: &[String]) -> bool {
     questions.len() == answers.len() && answers.iter().all(|a| !a.trim().is_empty())
 }
 
-type Asked = (String, Vec<Choice>);
+pub type Asked = (String, Vec<Choice>);
 
 /// The questions something has, worked out again only when an answer or the
 /// character changed.
-fn questions(kept: &mut Option<Asked>, key: String, find: impl FnOnce() -> Vec<Choice>) -> &[Choice] {
+pub fn questions(kept: &mut Option<Asked>, key: String, find: impl FnOnce() -> Vec<Choice>) -> &[Choice] {
     if kept.as_ref().is_none_or(|(k, _)| *k != key) {
         *kept = Some((key, find()));
     }
@@ -170,7 +170,7 @@ impl Picker {
                     }
                     let left = match o.sheet.power_points.filter(|_| self.pick == Pick::Power) {
                         Some((used, all)) => format!("{} power points left", (all - used).normalize()),
-                        None => format!("{} karma", o.ch.balance(Currency::Karma).normalize()),
+                        None => format!("{} karma", o.left(Currency::Karma).normalize()),
                     };
                     ui.label(RichText::new(left).font(mono(18.0)).color(p.warm));
                 });
@@ -200,8 +200,7 @@ impl Picker {
             let rules = Rules::new(&o.settings, catalog);
             let mut bad = HashSet::new();
             for e in catalog.list(doc, list) {
-                let never = e.child("chargenonly").is_some();
-                if never || !rules.problems(&o.ch, e, None, "").is_empty() {
+                if !rules.problems(&o.ch, e, None, "").is_empty() {
                     bad.insert(e.text("id").to_string());
                 }
             }
@@ -347,14 +346,15 @@ impl Picker {
         let mut can = ready;
         match receipt {
             Ok(r) => {
-                let short = r.cost > o.ch.balance(Currency::Karma);
-                can &= !short;
+                // Negative qualities give karma, but not in play.
+                let short = r.cost > o.left(Currency::Karma).max(Decimal::ZERO);
+                can &= o.can_pay(Currency::Karma, r.cost);
                 if self.pick != Pick::Power {
                     let color = if short { p.danger } else { p.warm };
                     let text = format!("{} karma", r.cost.normalize());
                     ui.label(RichText::new(text).font(mono(28.0)).color(color));
                     if short {
-                        let there = o.ch.balance(Currency::Karma);
+                        let there = o.left(Currency::Karma).max(Decimal::ZERO);
                         ui.label(
                             RichText::new(format!("{} short", (r.cost - there).normalize())).color(p.danger),
                         );
@@ -423,6 +423,16 @@ pub enum Asking {
     /// Guid and name of a quality.
     Drop(String, String),
     Bond(Bond),
+    Career(Career),
+}
+
+/// The step from creation into play.
+pub struct Career {
+    /// Dice for starting money, and what a pip is worth.
+    money: (i32, i32),
+    home: String,
+    pips: i32,
+    lenient: bool,
 }
 
 pub struct Bond {
@@ -440,6 +450,15 @@ impl Bond {
 }
 
 impl Asking {
+    pub fn career(o: &Open, catalog: &Catalog) -> Asking {
+        let (guid, dice, each) =
+            Rules::new(&o.settings, catalog).starting_lifestyle(&o.ch).unwrap_or_default();
+        let home = o.ch.items("lifestyles", "lifestyle").find(|l| l.text("guid") == guid);
+        let home = home.map_or("Street", |l| l.text("baselifestyle")).to_string();
+        // The average, until someone rolls.
+        Asking::Career(Career { money: (dice, each), home, pips: dice * 7 / 2, lenient: false })
+    }
+
     /// Returns whether it stays open.
     pub fn show(
         &mut self,
@@ -461,12 +480,56 @@ impl Asking {
                 ui.separator();
             };
             let price = |ui: &mut Ui, cost: i32, o: &Open| -> bool {
-                let enough = Decimal::from(cost) <= o.ch.balance(Currency::Karma);
+                let enough = o.can_pay(Currency::Karma, cost.into());
                 let color = if enough { p.warm } else { p.danger };
                 ui.label(RichText::new(format!("{cost} karma")).font(mono(28.0)).color(color));
                 enough
             };
             match self {
+                Asking::Career(c) => {
+                    title(ui, "Into the shadows");
+                    let bad: Vec<&str> =
+                        o.flaws.iter().filter(|f| f.serious).map(|f| f.text.as_str()).collect();
+                    for f in &o.flaws {
+                        let color = if f.serious { p.danger } else { p.warm };
+                        ui.label(RichText::new(&f.text).color(color));
+                    }
+                    let (dice, each) = c.money;
+                    ui.add_space(6.0);
+                    ui.label(format!("Starting money, living {}: {dice}d6 × {each}¥.", c.home));
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("Roll {dice}d6")).clicked() {
+                            let mut rng = chummer_core::dice::Rng::from_entropy();
+                            let r = chummer_core::dice::roll(&mut rng, dice as usize, None, false);
+                            c.pips = r.dice.iter().map(|d| i32::from(*d)).sum();
+                        }
+                        let l = ui.label("or enter the total");
+                        ui.add(egui::DragValue::new(&mut c.pips).range(dice..=dice * 6)).labelled_by(l.id);
+                        let text = format!("{}¥", money((c.pips * each).into()));
+                        ui.label(RichText::new(text).font(mono(22.0)).color(p.warm));
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Afterwards everything costs karma and nuyen. The character as it is now is \
+                             kept in a second file.",
+                        )
+                        .color(p.dim),
+                    );
+                    if !bad.is_empty() {
+                        ui.checkbox(&mut c.lenient, "The gamemaster allows it");
+                    }
+                    let can = bad.is_empty() || c.lenient;
+                    if ui.add_enabled(can, egui::Button::new("Run the shadows")).clicked() {
+                        let old = o.ch.clone();
+                        let mut r = Err(String::new());
+                        o.edit(catalog, |ch| r = rules.start_career(ch, c.pips, &now));
+                        if r.is_ok() {
+                            o.before_play = Some(old);
+                        }
+                        done = Some(r.map(|()| ("Welcome to the shadows.".to_string(), Vec::new())));
+                    }
+                }
                 Asking::Grade(how) => {
                     let grade = if how.submersion { "submersiongrade" } else { "initiategrade" };
                     let next = o.ch.root.int(grade) + 1;

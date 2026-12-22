@@ -1,12 +1,12 @@
 //! The windows for learning something new with karma.
 
 use chummer_core::advance::{Advance, KNOWLEDGE};
+use chummer_core::budget::by_priority;
 use chummer_core::catalog::Catalog;
 use chummer_core::character::Currency;
 use chummer_core::dom::Element;
 use chummer_core::shop::Rules;
 use eframe::egui::{self, RichText, Ui};
-use rust_decimal::Decimal;
 
 use crate::app::Open;
 use crate::sheet::{spend, Notice};
@@ -75,7 +75,7 @@ impl Learn {
                     if ui.button("Done").clicked() {
                         open = false;
                     }
-                    let left = format!("{} karma", o.ch.balance(Currency::Karma).normalize());
+                    let left = format!("{} karma", o.left(Currency::Karma).normalize());
                     ui.label(RichText::new(left).font(mono(16.0)).color(p.warm));
                 });
             });
@@ -102,15 +102,20 @@ impl Learn {
             let rules = Rules::new(&settings, catalog);
             match rules.karma_cost(&o.sheet, &advance) {
                 Ok(cost) => {
-                    let enough = Decimal::from(cost) <= o.ch.balance(Currency::Karma);
+                    let enough = o.can_pay(Currency::Karma, cost.into());
+                    let creating = !o.ch.created();
+                    let free = creating.then(|| self.for_free(o)).flatten();
                     ui.horizontal(|ui| {
                         let color = if enough { p.warm } else { p.danger };
-                        ui.label(RichText::new(format!("{cost} karma")).font(mono(22.0)).color(color));
+                        let text = free.unwrap_or_else(|| format!("{cost} karma"));
+                        ui.label(RichText::new(text).font(mono(20.0)).color(color));
                         let button = egui::Button::new(RichText::new("Learn").font(strong(18.0)));
                         if ui.add_enabled(enough, button).clicked() {
                             *notice = Some(spend(o, catalog, &advance, self.lenient));
                             if notice.as_ref().is_some_and(|n| !n.bad) {
-                                open = false;
+                                // A new magician learns many.
+                                open = creating && matches!(self.what, What::Spell | What::ComplexForm);
+                                self.selected.clear();
                             }
                         }
                     });
@@ -121,6 +126,21 @@ impl Learn {
             }
         });
         open && !shown.should_close()
+    }
+
+    /// During creation: what pays for it, if it is not karma.
+    fn for_free(&self, o: &Open) -> Option<String> {
+        let b = o.sheet.budget.as_ref()?;
+        let of = |left: i32| (left > 0).then(|| format!("one of {left} free ones"));
+        match &self.what {
+            What::Spell => of(b.spells.left()),
+            What::ComplexForm => of(b.complex_forms.left()),
+            What::Knowledge => Some("points or karma follow".into()),
+            What::Specialization(guid, _) => {
+                let s = o.sheet.skills.iter().find(|s| s.guid == *guid)?;
+                (by_priority(&o.ch) && !s.specializes_with_karma()).then(|| "1 skill point".to_string())
+            }
+        }
     }
 
     fn pick(

@@ -19,33 +19,6 @@ use common::{each, root};
 
 const STANDARD: &str = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
 
-/// The choices a saved character was made with.
-fn origin(ch: &Character, catalog: &Catalog) -> Option<Origin> {
-    let r = &ch.root;
-    let letter = |f: &str| r.text(f).chars().next();
-    let named = |list: Option<&Element>, name: &str| -> String {
-        let mut all = list.into_iter().flat_map(Element::children);
-        all.find(|m| m.text("name") == name).map_or("", |m| m.text("id")).to_string()
-    };
-    let metatype = catalog.by_name("metatypes", "metatypes", r.text("metatype"))?;
-    let mut lists = r.children().filter(|e| e.name == "priorityskills");
-    let picked = lists.nth(1).into_iter().flat_map(Element::children).map(|s| s.own_text().to_string());
-    Some(Origin {
-        metatype: metatype.text("id").into(),
-        metavariant: named(metatype.child("metavariants"), r.text("metavariant")),
-        priorities: Priorities {
-            heritage: letter("prioritymetatype")?,
-            talent: letter("priorityspecial")?,
-            attributes: letter("priorityattributes")?,
-            skills: letter("priorityskills")?,
-            resources: letter("priorityresources")?,
-        },
-        talent: r.text("prioritytalent").into(),
-        skills: picked.collect(),
-        answers: String::new(),
-    })
-}
-
 fn facts(ch: &Character) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let r = &ch.root;
@@ -129,8 +102,8 @@ fn origins_match_the_saves() {
         if ch.root.text("prioritymetatype").is_empty() || ["Mittens Chargen", "Davis Jones"].contains(&name) {
             return;
         }
-        let o = origin(ch, catalog).unwrap_or_else(|| panic!("{name}: no origin"));
         let mut set = settings.clone();
+        let o = Rules::new(&set, catalog).origin(ch).unwrap_or_else(|| panic!("{name}: no origin"));
         set.creation.sum_to_ten = Rules::new(&set, catalog).priority_sum(o.priorities);
         if let Some(t) = Some(ch.root.text("prioritytable")).filter(|t| !t.is_empty()) {
             set.creation.table = t.into();
@@ -168,8 +141,8 @@ fn choosing_again_keeps_the_rest() {
         if ch.created() || ch.root.text("prioritymetatype").is_empty() || skip.contains(&name) {
             return;
         }
-        let o = origin(ch, catalog).unwrap();
         let mut set = settings.clone();
+        let o = Rules::new(&set, catalog).origin(ch).unwrap();
         set.creation.sum_to_ten = Rules::new(&set, catalog).priority_sum(o.priorities);
         let mut new = ch.clone();
         Rules::new(&set, catalog).choose_origin(&mut new, &o).unwrap_or_else(|e| panic!("{name}: {e}"));

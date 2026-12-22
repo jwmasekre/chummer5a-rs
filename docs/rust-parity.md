@@ -63,6 +63,28 @@ magicians, and drone mods that need a house rule the file does not name.
 The cost of bonding a focus, of buying off a quality and of a second metamagic
 follows the C# code. No test character has logged one, so check these.
 
+`crates/data/tests/creation.rs` is about new characters:
+
+- The metatype, priorities and talent of 32 of the 34 characters are chosen again from
+  nothing. Limits, points, spells, skills, qualities and what they do are the
+  same. The two others were made with older data for a shapeshifter and a
+  magician. Two of the 32 start with more money than their files explain.
+- Choosing the same origin again changes nothing that was built on it, for the
+  characters in creation. Six are left out, for the reasons above and because
+  Cyclopean Eye and Glamour do more in the game data now.
+- 845 combinations of metatype and talent, and 312 life modules, can be chosen.
+- A magician by priority, a samurai by points and a life in modules are made
+  step by step and compared with prices worked out by hand.
+
+`parity.rs` also compares the budget with what the unfinished characters say is
+left. Karma is the same except for 2, points except for 3, and nuyen except
+for 14. Those files are from version 5.202 or older, which worked out some
+things differently. For four of the 14 the reason is not known.
+
+**None of the test characters uses Point Buy or Life Modules.** Those two follow
+the C# code and the game data, but nothing made in Chummer was there to compare
+with. Check a character of each before relying on them.
+
 Chummer does not store skill pools, weapon numbers, limits, armor, condition monitors,
 initiative or movement. The same goes for capacity, availability, the numbers
 and slots of vehicles, and the levels of adept powers. Those are
@@ -81,22 +103,25 @@ of ammunition in an Ares Predator V, a smartlink, recoil of an Ares Alpha.
 | Damage and Edge tracking, karma and nuyen log | Done |
 | Dice: limits, glitches, Push the Limit, Second Chance | Done |
 | Game data browser | Done, shows the raw fields |
-| Buying, fitting, equipping, selling: gear, weapons, accessories, armor, armor mods, cyberware, bioware, vehicles, drones, vehicle mods, weapon mounts | Done for characters in career mode |
+| Buying, fitting, equipping, selling: gear, weapons, accessories, armor, armor mods, cyberware, bioware, vehicles, drones, vehicle mods, weapon mounts | Done |
 | Requirements (`required`, `forbidden`) | Done for items, spells, complex forms, qualities, adept powers and metamagics. What does not fit is hidden and refused, unless the gamemaster allows it |
-| Karma: attributes, skills, skill groups, specializations, knowledge skills, spells, complex forms | Done for characters in career mode |
-| Qualities: gaining, levels, buying off, mentor spirits and everything else they grant | Done for characters in career mode |
-| Initiation and submersion, metamagics, echoes, arts, enhancements | Done for characters in career mode |
+| Karma: attributes, skills, skill groups, specializations, knowledge skills, spells, complex forms | Done |
+| Qualities: gaining, levels, buying off, mentor spirits and everything else they grant | Done |
+| Initiation and submersion, metamagics, echoes, arts, enhancements | Done |
 | Adept powers, power points, discounts of the ways | Done, not checked |
 | Bonding foci | Done, except stacked foci |
-| Karma: martial arts, joining a group, rituals and enchantments learned with a grade instead of a metamagic, qualities paid in stages | To do |
+| Karma: joining a group, rituals and enchantments learned with a grade instead of a metamagic, qualities paid in stages | To do |
 | Undo in the ledger | Done for everything above that can be bought, and for manual entries |
 | Vehicles: numbers, slots, condition monitors | Ported, not checked against Chummer |
-| Lifestyles, contacts, dossier | View only |
+| Lifestyles, contacts, traditions, martial arts, dossier | Done, except the portrait, advanced lifestyles and lifestyle qualities |
 | Weapons: accessories, loaded ammunition, smartlink, recoil, ranges, specializations, bonuses | Ported, not checked against Chummer |
 | Loading, firing and unloading | Done, saved the way Chummer does |
 | Vehicle weapons | Done with Gunnery and with the Pilot and its autosofts, not checked |
 | Improvements from new items | Done, except the kinds below |
-| Character creation (Priority, Sum to Ten, Karma, Life Modules) | To do |
+| Character creation: Priority, Sum to Ten | Done, checked |
+| Character creation: Point Buy, Life Modules | Done, not checked against Chummer |
+| Checks of a new character before play | Ported, not checked. Drones with parts downgraded too far are not noticed |
+| Creation: bound spirits and sprites, A.I. programs, critters | To do |
 | Custom data (`override_`, `custom_`, `amend_`) | To do |
 | Settings editor, player-made settings | To do, the standard rules are used and the sheet says so |
 | Printing and export | To do |
@@ -113,13 +138,15 @@ One thing is different on purpose: Chummer adds a weapon's own damage, AP,
 accuracy and range bonuses to its dice pool as well. That looks like a mistake,
 so it is not copied.
 
+New characters are offered everything in the game data, whatever books the rules
+name, with the book beside it. Chummer hides the other books.
+
 Smaller things that are not ported: A.I. home node values, reflex recorder
 optimization, drug attribute modifiers, shapeshifter alternate attributes,
 cyberleg movement and carried weight encumbrance.
 
 ## Suggested order
 
-1. Character creation.
-2. Custom data and settings.
-3. Printing and export.
-4. Hosting and campaign management.
+1. Custom data and settings.
+2. Printing and export.
+3. Hosting and campaign management.

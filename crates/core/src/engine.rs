@@ -75,6 +75,18 @@ pub struct Skill {
     pub(crate) build: Build,
 }
 
+impl Skill {
+    /// Whether creation takes karma for its specializations, not points.
+    pub fn specializes_with_karma(&self) -> bool {
+        self.build.specializations_from_karma
+    }
+
+    /// Specializations that are not gifts.
+    pub fn paid_specializations(&self) -> i32 {
+        self.build.paid_specializations
+    }
+}
+
 /// What creation has put into a skill.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Build {
